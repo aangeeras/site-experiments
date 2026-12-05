@@ -21,20 +21,20 @@
     // NEXT_PUBLIC_SUPABASE_ANON_KEY in .env before building and set SUPABASE_SERVICE_ROLE_KEY.
   },
 
-  // Database: Cloudflare D1. Create it once with
-  //   npx wrangler d1 create site-experiments
-  // put the printed database_id here, then apply the schema with
-  //   npx wrangler d1 migrations apply site-experiments --remote
+  // Database: Cloudflare D1. With no database_id, `wrangler deploy` finds the
+  // database by name or creates it on the first deploy, and the app applies
+  // the schema (migrations/) itself on first use. To pin a specific database,
+  // add its "database_id" here.
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "site-experiments",
-      "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
   ],
 
   // One message per workflow step. Consumer = queue() in worker/custom-worker.ts.
+  // `wrangler deploy` creates the queue if it doesn't exist yet.
   "queues": {
     "producers": [{ "binding": "WORKFLOW_QUEUE", "queue": "site-experiments-steps" }],
     "consumers": [

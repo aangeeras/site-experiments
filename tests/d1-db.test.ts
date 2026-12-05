@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
-import { d1Client, setD1ForTests, type D1 } from "@/lib/d1-db";
+import { d1Client, ensureSchemaForTests, setD1ForTests, type D1 } from "@/lib/d1-db";
+import { D1_SCHEMA } from "@/lib/d1-schema";
 
 // Runs migrations/0001_init.sql in Wrangler's local D1 (the same SQLite
 // engine as Cloudflare) and exercises the query adapter and approval guards,
@@ -38,8 +39,8 @@ beforeAll(async () => {
   );
   proxy = await getPlatformProxy({ configPath: config, persist: false });
   const raw = (proxy.env as { DB: unknown }).DB as D1;
-  const sql = readFileSync("migrations/0001_init.sql", "utf8");
-  await raw.batch(statements(sql).map((s) => raw.prepare(s)));
+  // Applied the way the Worker does it on first use (the generated schema).
+  await ensureSchemaForTests(raw);
   setD1ForTests(raw);
   db = d1Client();
 }, 60_000);
@@ -74,6 +75,18 @@ async function makeExperiment() {
 }
 
 describe("Cloudflare D1 database (migrations + d1-db adapter)", () => {
+  it("src/lib/d1-schema.ts is up to date with migrations/ (npm run gen:d1-schema)", () => {
+    const fromSql = statements(readFileSync("migrations/0001_init.sql", "utf8")).filter((s) => !/^PRAGMA\b/i.test(s));
+    expect(D1_SCHEMA).toEqual(fromSql);
+  });
+
+  it("applying the schema twice is harmless", async () => {
+    const { results } = await (proxy.env as { DB: D1 }).DB.prepare("SELECT count(*) AS n FROM icps").all<{ n: number }>();
+    await ensureSchemaForTests((proxy.env as { DB: D1 }).DB);
+    const again = await (proxy.env as { DB: D1 }).DB.prepare("SELECT count(*) AS n FROM icps").all<{ n: number }>();
+    expect(again.results[0].n).toBe(results[0].n);
+  });
+
   it("seeds the ICP table, decoding JSON arrays and booleans", async () => {
     const { data, error } = await db.from("icps").select("id, name, pains, active").eq("active", true).order("sort");
     expect(error).toBeNull();
