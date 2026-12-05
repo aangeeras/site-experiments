@@ -4,6 +4,7 @@ import { createServiceSupabase } from "@/lib/supabase/service";
 import { loadReport } from "@/lib/workflow/report";
 import { ExperimentView } from "@/components/experiment/experiment-view";
 import { defaultRequestFor } from "@/lib/workflow/teardown/request";
+import { vocStatus } from "@/lib/voc";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +29,15 @@ export default async function ExperimentPage({ params }: { params: Promise<{ id:
   ]);
 
   // Stats are computed by code from event counts (service client reads the view).
+  // Only while the questions are open (the page refreshes every 2.5 s while working).
+  const voc = exp.status === "needs_input" ? vocStatus() : null;
+  // The page refreshes every 2.5 s while working: don't ship a stored analysis's full text each time.
+  if (exp.teardown_request?.voc) {
+    const { full, text, ...rest } = exp.teardown_request.voc;
+    void full;
+    void text;
+    exp.teardown_request = { ...exp.teardown_request, voc: rest };
+  }
   const report = exp.decision_rule ? await loadReport(createServiceSupabase(), id).catch(() => null) : null;
 
   return (
@@ -39,6 +49,7 @@ export default async function ExperimentPage({ params }: { params: Promise<{ id:
       approvals={approvals ?? []}
       audits={audits ?? []}
       report={report}
+      vocStatus={voc}
       requestDefaults={defaultRequestFor(exp.input_kind === "url" ? exp.input_ref : null) as Record<string, string>}
     />
   );

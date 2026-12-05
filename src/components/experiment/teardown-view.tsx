@@ -183,7 +183,7 @@ export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: s
         <Fold title="Messaging flow audit (Pass A)">
           {t.pass_a.buyer_hypothesis?.motivation && (
             <p className="mb-2 text-xs text-muted-foreground">
-              Buyer data ({t.pass_a.buyer_hypothesis.source === "messaging_data" ? "from your messaging data" : "hypothesis"}): {t.pass_a.buyer_hypothesis.motivation} · {t.pass_a.buyer_hypothesis.value} ·{" "}
+              Buyer data ({t.pass_a.buyer_hypothesis.source === "messaging_data" ? "from your customer data" : "hypothesis"}): {t.pass_a.buyer_hypothesis.motivation} · {t.pass_a.buyer_hypothesis.value} ·{" "}
               {t.pass_a.buyer_hypothesis.anxiety}
             </p>
           )}

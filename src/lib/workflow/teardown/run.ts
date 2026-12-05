@@ -22,6 +22,8 @@ export type TeardownInput = {
   request: TeardownRequest;
   /** Forms on the landing page itself (from its HTML), if any. */
   landingForms?: InspectedPage | null;
+  /** Voice-of-customer block appended to the system prompt (empty when skipped). */
+  vocSystem?: string;
 };
 
 const CAPTURE_LIMITS = [
@@ -58,8 +60,8 @@ ${pages.length ? pages.map(pageForPrompt).join("\n\n") : "(none)"}`;
 const JSON_ONLY =
   "For THIS call, ignore the full output format: return ONLY the JSON object described below, nothing else. Quote page copy exactly and briefly (under 15 words per quote). Keep each field to one or two short sentences.";
 
-async function call<T>(schema: import("zod").ZodType<T>, user: string, models: string[]): Promise<T> {
-  const { data, usage } = await jsonCall({ schema, system: MASTER_PROMPT, user, temperature: 0.1, maxTokens: 8000 });
+async function call<T>(schema: import("zod").ZodType<T>, user: string, models: string[], vocSystem = ""): Promise<T> {
+  const { data, usage } = await jsonCall({ schema, system: MASTER_PROMPT + vocSystem, user, temperature: 0.1, maxTokens: 8000 });
   models.push(usage.model);
   return data as T;
 }
@@ -109,10 +111,11 @@ export async function runTeardown(input: TeardownInput): Promise<Teardown> {
     PassASchema,
     `${head}
 
-Do Pass A (messaging flow). First write the buyer messaging data: from <messaging_data> if supplied (source "messaging_data"), otherwise a short hypothesis (source "hypothesis").
+Do Pass A (messaging flow). First write the buyer messaging data: from <voice_of_customer> (system prompt) and/or <messaging_data> if supplied (source "messaging_data"; quote the customers' own words), otherwise a short hypothesis (source "hypothesis").
 Then one row per: UVP; Motivation x (desired outcomes, pain points, purchase prompts); Value x (unique benefits & advantages, delightful features, dealbreaker needs); Anxiety x (uncertainties, objections, perceived risks); CTA. That is 11 rows.
 JSON: {"buyer_hypothesis":{"source":"hypothesis","motivation":"...","value":"...","anxiety":"..."},"rows":[{"element":"Motivation","sub_type":"pain points","buyer_needs":"...","page_says":"\\"quote\\" or Not on page","gap":"..."}]}`,
-    models
+    models,
+    input.vocSystem
   );
 
   const passBP = call(
@@ -121,7 +124,8 @@ JSON: {"buyer_hypothesis":{"source":"hypothesis","motivation":"...","value":"...
 
 Do Pass B (page architecture). Map the page's actual sections onto the 8 ideal slots: Navigation; Hero; Motivation-matching section; Value-demonstration section; Skepticism-addressing section; Climax section; Additional objections (FAQ); Final CTA repeated. One row per slot.
 JSON: {"sections_in_order":["..."],"rows":[{"slot":"Hero","status":"present|partial|missing","section":"which page section fills it","proof":"proof in this section, or none","issue":"..."}],"ordering_note":"one or two lines on ordering problems, or empty"}`,
-    models
+    models,
+    input.vocSystem
   );
 
   const batches: string[][] = [
@@ -145,7 +149,8 @@ ${checklistForPrompt(ids)}
 ${userAdded}
 Score each 0, 1, 2 or "N/A" (with na_reason). details = the evidence, quoting short exact page copy or describing what you looked for and where. solution = a specific fix with ready-to-use replacement copy where the fix is copy, or "—" for a 2.
 JSON: {"checks":[{"id":"${ids[0]}","score":1,"na_reason":"","details":"...","solution":"..."}]}`,
-      models
+      models,
+      input.vocSystem
     );
   });
   const [passA, passB, ...batchResults] = await Promise.all([passAP, passBP, ...batchPs]);
@@ -169,7 +174,8 @@ Checks below 2: ${weak.join(" | ")}
 Now write: the Snapshot (3-5 sentences, include the overall score and weakest pillar); Assumptions & scope (pages reviewed, what could not be loaded or tested, whether buyer data is a hypothesis, assumptions for empty request fields); the Recommended messaging flow in the pet-door format with draft copy for this buyer; the Recommended page outline (one item per ideal slot: draft headline, 1-2 lines of content, proof to place, and whether existing content is reused); the Top 5 priority fixes ranked by impact relative to effort (problem in one line, the fix, draft copy, checks and pillar resolved); and a falsifiable hypothesis for testing fix #1 as an A/B variant of THIS page's copy and order: "If we <change> for <buyer>, then <the primary conversion> will increase because <evidence>".
 Draft copy must not invent product facts, numbers, customers or certifications that are not on the page; where a fix needs one, write a clearly marked placeholder like [customer name].
 JSON: {"snapshot":"...","assumptions":["..."],"messaging_flow":{"uvp":"...","motivation":["..."],"value":["..."],"anxiety":["..."],"cta":"..."},"outline":[{"slot":"Hero","headline":"...","content":"...","proof":"...","reuse":"..."}],"top_fixes":[{"rank":1,"problem":"...","fix":"...","draft_copy":"...","checks":["1.1"],"pillar":"Value"}],"hypothesis":"..."}`,
-    models
+    models,
+    input.vocSystem
   );
   synthesis.top_fixes.sort((a, b) => a.rank - b.rank);
 
@@ -211,7 +217,8 @@ export async function rescoreChecks(input: TeardownInput, baseline: CheckResult[
     return call(
       PassCSchema,
       `${head}\n\nScore ONLY these checks for this page (Pass C), same rules:\n${checklistForPrompt(todo)}\nJSON: {"checks":[{"id":"${todo[0]}","score":1,"na_reason":"","details":"...","solution":"—"}]}`,
-      models
+      models,
+      input.vocSystem
     );
   }));
   const results: PassC["checks"] = rescored.flatMap((r) => r.checks);
