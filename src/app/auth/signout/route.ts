@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { isLocalMode } from "@/lib/local-mode";
+import { backend } from "@/lib/backend";
+import { SESSION_COOKIE, sessionCookieOptions } from "@/lib/session";
 
 // Sign the user out and clear the Supabase auth cookies.
 //
@@ -16,6 +18,10 @@ export async function POST(request: NextRequest) {
     status: 303,
   });
   if (isLocalMode()) return response; // no session to clear
+  if (backend() === "d1") {
+    response.cookies.set(SESSION_COOKIE, "", { ...sessionCookieOptions, maxAge: 0 });
+    return response;
+  }
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,

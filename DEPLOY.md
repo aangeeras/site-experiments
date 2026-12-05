@@ -9,30 +9,53 @@ The same code deploys to **Railway** (a long-running Node server) or **Cloudflar
 | Lock | `experiments.lease_until` via `claim_step()` (database) | same |
 | Build | `next build` / `next start` | `npm run cf:deploy` (OpenNext) |
 
-## 1. Database (both targets)
-1. Create a Supabase project in the region closest to where you deploy.
-2. SQL Editor → run `supabase/init.sql` once.
-3. Authentication → Users → Add user: `team@site-experiments.local`, set a shared password, auto-confirm.
-4. Edit the `icps` table: replace the three `placeholder-*` rows with your ICP list.
-5. Recommended: Authentication → JWT Keys → enable asymmetric signing keys. Session checks are then local, with no Auth round-trip.
+## 1. Database
+- **Cloudflare Workers:** Cloudflare D1 (below). No Supabase needed; sign-in is a shared team password.
+- **Railway:** Supabase.
+  1. Create a Supabase project in the region closest to where you deploy.
+  2. SQL Editor → run `supabase/init.sql` once.
+  3. Authentication → Users → Add user: `team@site-experiments.local`, set a shared password, auto-confirm.
+  4. Recommended: Authentication → JWT Keys → enable asymmetric signing keys. Session checks are then local, with no Auth round-trip.
 
 ## 2a. Railway
 1. New service from the GitHub repo. Build `npm run build`, start `npm start`.
 2. Variables: everything in `.env.example`, with `DEPLOY_TARGET=railway` and `APP_URL=https://<your-app>.up.railway.app`.
 3. Put the service in the same region as Supabase.
 
-## 2b. Cloudflare Workers
-1. `npx wrangler login`
-2. `npx wrangler queues create site-experiments-steps`
-3. Secrets: `npx wrangler secret put <NAME>` for each of `SUPABASE_SERVICE_ROLE_KEY`, `OPENROUTER_API_KEY`, `AI_GATEWAY_API_KEY`, `WORKFLOW_SECRET`, `WORKFLOW_API_TOKEN`, `EXA_API_KEY` (optional).
-4. In `wrangler.jsonc` `vars`: set `APP_URL`. `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are inlined at build time, so put them in `.env` (or `.env.production`) before building.
-5. `npm run cf:deploy`
-6. Turn on **Smart Placement** (Worker → Settings → Placement) so the Worker runs near Supabase.
+## 2b. Cloudflare Workers (D1)
+Needs the **Workers Paid** plan: the bundle is ~4.6 MB gzipped (free plan limit 3 MB), and it uses Queues.
+
+1. Create the database and queue (once):
+   ```bash
+   npx wrangler d1 create site-experiments
+   npx wrangler queues create site-experiments-steps
+   ```
+   Put the printed `database_id` into `wrangler.jsonc` → `d1_databases`.
+2. Apply the schema (`migrations/0001_init.sql`), and again whenever a new migration is added:
+   ```bash
+   npx wrangler d1 migrations apply site-experiments --remote
+   ```
+3. Secrets (`npx wrangler secret put NAME`, or Worker → Settings → Variables and Secrets):
+   - `APP_PASSWORD`: the shared team password for signing in
+   - `SESSION_SECRET`: signs the sign-in cookie (`openssl rand -hex 32`)
+   - `WORKFLOW_SECRET`, `WORKFLOW_API_TOKEN` (`openssl rand -hex 32` each)
+   - `GROQ_API_KEY` and/or `OPENROUTER_API_KEY`
+   - `AI_GATEWAY_API_KEY` for Jev, or set the var `JEV_MODE` to `mock`
+   - `EXA_API_KEY` (optional)
+4. In `wrangler.jsonc` `vars`: set `APP_URL` to the Worker's URL.
+5. Deploy: `npm run cf:deploy`.
+   With **Workers Builds** (Cloudflare building from GitHub), use:
+   - Build command: `npx opennextjs-cloudflare build`
+   - Deploy command: `npx wrangler deploy`
+6. Turn on **Smart Placement** (Worker → Settings → Placement).
+
+To use Supabase on Workers instead of D1, put `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` in `.env` before building and set `SUPABASE_SERVICE_ROLE_KEY`; the app then uses Supabase and Supabase Auth.
 
 Notes:
-- The bundle is ~4.2 MB gzipped. That's within the Workers **paid** plan limit (10 MB) but over the free plan limit (3 MB).
+- D1 stores at most 2 MB per value. Screenshots larger than that are kept out of the database (the experiment page then shows no thumbnail).
 - Next 16 runs `proxy.ts` on the Node.js runtime. OpenNext's Cloudflare support for that is marked experimental.
 - `queue()` and `scheduled()` live in `worker/custom-worker.ts`, which wraps the OpenNext handler.
+- Local Worker run: put the secrets in `.dev.vars`, run `npx wrangler d1 migrations apply site-experiments --local`, then `npm run cf:preview`.
 
 ## 3. After deploying
 ```bash

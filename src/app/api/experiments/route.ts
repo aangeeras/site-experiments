@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { requireUserOrToken } from "@/lib/auth";
 import { createServiceSupabase } from "@/lib/supabase/service";
 import { capture, type CaptureInput } from "@/lib/workflow/capture";
+import { backend } from "@/lib/backend";
+import { D1_MAX_VALUE_BYTES } from "@/lib/d1-db";
 
 const MAX_UPLOAD = 4 * 1024 * 1024;
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -74,7 +76,10 @@ export async function POST(req: Request) {
     blocks: cap.blocks,
     sha256: cap.sha256,
     source_note: cap.sourceNote,
-    image_data_url: cap.imageDataUrl ?? null,
+    // D1 stores at most ~2 MB per value; a larger screenshot is only a
+    // thumbnail on the experiment page, so it is dropped rather than failing.
+    image_data_url:
+      backend() === "d1" && (cap.imageDataUrl?.length ?? 0) > D1_MAX_VALUE_BYTES ? null : (cap.imageDataUrl ?? null),
   });
   if (sErr) {
     await db.from("experiments").delete().eq("id", exp.id);
