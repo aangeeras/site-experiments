@@ -1,4 +1,4 @@
-import { DEFAULT_GROQ_MODEL, DEFAULT_MODEL } from "@/lib/env";
+import { DEFAULT_GROQ_MODEL, DEFAULT_MODEL, DEFAULT_VISION_MODEL } from "@/lib/env";
 import { backend } from "@/lib/backend";
 
 export const dynamic = "force-dynamic";
@@ -16,8 +16,8 @@ const D1_VARS: Var[] = [
   { name: "SESSION_SECRET", required: true, why: "Signs the sign-in cookie. Generate: openssl rand -hex 32" },
 ];
 const COMMON_VARS: Var[] = [
-  { name: "GROQ_API_KEY", required: false, why: `Main text model, fast (${DEFAULT_GROQ_MODEL}). Set this or OPENROUTER_API_KEY.` },
-  { name: "OPENROUTER_API_KEY", required: false, why: `Backup text model and screenshots (${DEFAULT_MODEL}, free). Set this or GROQ_API_KEY.` },
+  { name: "GROQ_API_KEY", required: false, why: `Optional: call Groq directly (${DEFAULT_GROQ_MODEL}) before OpenRouter.` },
+  { name: "OPENROUTER_API_KEY", required: false, why: `Text (${DEFAULT_MODEL} on Groq/Cerebras via OpenRouter) and screenshots (${DEFAULT_VISION_MODEL}). Set this or GROQ_API_KEY.` },
   { name: "WORKFLOW_SECRET", required: true, why: "Internal job endpoints. Generate: openssl rand -hex 32" },
   { name: "WORKFLOW_API_TOKEN", required: false, why: "Only for the npm run improve CLI" },
   { name: "AI_GATEWAY_API_KEY", required: false, why: "Jev audits (or set JEV_MODE=mock)" },

@@ -26,6 +26,28 @@ describe("provider routing", () => {
     expect(r.map((x) => x.provider)).toEqual(["openrouter", "groq"]);
     expect(r[1].model).toBe("qwen/qwen3.8-27b");
   });
+  it("OpenRouter only: gpt-oss-120b on Groq/Cerebras with low reasoning; screenshots on Gemma", () => {
+    setKeys(false, true);
+    delete process.env.OPENROUTER_MODEL;
+    delete process.env.OPENROUTER_VISION_MODEL;
+    delete process.env.OPENROUTER_PROVIDERS;
+    const [text] = routes(false);
+    expect(text).toMatchObject({
+      provider: "openrouter",
+      model: "openai/gpt-oss-120b",
+      extra: { reasoning: { effort: "low" }, provider: { order: ["groq", "cerebras"], allow_fallbacks: true } },
+    });
+    expect((text.extra.models as string[])[0]).toBe("openai/gpt-oss-120b");
+    const [img] = routes(true);
+    expect(img.model).toBe("google/gemma-4-31b-it:free");
+    expect(img.extra.provider).toBeUndefined();
+    expect(img.extra.reasoning).toBeUndefined();
+  });
+  it("OPENROUTER_PROVIDERS='' leaves provider choice to OpenRouter", () => {
+    setKeys(false, true);
+    process.env.OPENROUTER_PROVIDERS = "";
+    expect(routes(false)[0].extra.provider).toBeUndefined();
+  });
   it("works with only one provider configured", () => {
     setKeys(true, false);
     expect(routes(false).map((x) => x.provider)).toEqual(["groq"]);
@@ -47,11 +69,12 @@ describe("account errors", () => {
     const calls: string[] = [];
     const orig = OpenAI.Chat.Completions.prototype.create;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (OpenAI.Chat.Completions.prototype as any).create = function (body: { model: string }) {
-      calls.push(body.model);
+    (OpenAI.Chat.Completions.prototype as any).create = function (this: any, body: { model: string }) {
+      const provider = String(this._client?.baseURL ?? "").includes("groq.com") ? "groq" : "openrouter";
+      calls.push(`${provider}:${body.model}`);
       return {
         async withResponse() {
-          if (body.model === "openai/gpt-oss-120b") {
+          if (provider === "groq") {
             const err = new Error("400 Organization has been restricted because of overdue payment(s).") as Error & { status: number; code: string };
             err.status = 400;
             err.code = "organization_delinquent";
@@ -70,7 +93,7 @@ describe("account errors", () => {
       expect(llm.disabledProviders().groq).toMatch(/overdue payment/);
       const before = calls.length;
       await llm.jsonCall({ schema: z.object({ ok: z.boolean() }), system: "s", user: "u" });
-      expect(calls.slice(before)).not.toContain("openai/gpt-oss-120b"); // Groq not retried
+      expect(calls.slice(before).some((c) => c.startsWith("groq:"))).toBe(false); // Groq not retried
     } finally {
       OpenAI.Chat.Completions.prototype.create = orig;
     }
