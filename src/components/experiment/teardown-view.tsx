@@ -113,7 +113,7 @@ export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: s
 
       {/* Top 5 fixes: 3-line cards */}
       <div>
-        <h3 className="mb-2 text-sm font-medium">Top priority fixes</h3>
+        <h3 className="mb-2 text-base">Top priority fixes</h3>
         <ol className="space-y-2">
           {s.top_fixes.map((f) => (
             <li

@@ -18,7 +18,7 @@ export function AppSidebar({ email, model }: { email: string; model: string }) {
   return (
     <aside className="hidden md:flex md:w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar/60 backdrop-blur-xl">
       <div className="flex h-14 items-center px-5 border-b border-sidebar-border">
-        <span className="font-display lowercase tracking-wide text-base leading-none [-webkit-text-stroke:0.3px_currentColor]">
+        <span className="font-display text-lg leading-none">
           site-experiments
         </span>
       </div>

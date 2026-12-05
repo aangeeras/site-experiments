@@ -20,7 +20,7 @@ export function PageHeader({
       )}
     >
       <div className="space-y-1">
-        <h1 className="font-display text-3xl lowercase tracking-wide leading-tight text-primary [-webkit-text-stroke:0.6px_currentColor]">
+        <h1 className="font-display text-4xl leading-tight text-primary">
           <ScrambleText text={title} />
         </h1>
         {description ? (

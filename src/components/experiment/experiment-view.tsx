@@ -54,7 +54,7 @@ const signed = (x: number, dp = 1) => `${x >= 0 ? "+" : ""}${(x * 100).toFixed(d
 function Section({ n, title, children, muted }: { n: number; title: string; children: React.ReactNode; muted?: boolean }) {
   return (
     <section className={cn("rounded-xl border border-border bg-card/50 p-5", muted && "opacity-60")}>
-      <h2 className="mb-4 flex items-center gap-3 text-base font-semibold">
+      <h2 className="mb-4 flex items-center gap-3 text-xl">
         <span className="flex h-6 w-6 items-center justify-center rounded-full border border-primary/40 text-xs text-primary">{n}</span>
         {title}
       </h2>
@@ -221,7 +221,7 @@ export function ExperimentView(props: {
       {/* Header + stepper */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="min-w-0 flex-1 truncate text-2xl font-semibold">{exp.title ?? "Experiment"}</h1>
+          <h1 className="min-w-0 flex-1 truncate text-3xl">{exp.title ?? "Experiment"}</h1>
           <StatusBadge status={exp.status} />
         </div>
         <ol className="flex flex-wrap gap-1.5 text-xs">
@@ -443,7 +443,7 @@ export function ExperimentView(props: {
               </ul>
             </details>
             <div>
-              <h3 className="mb-2 text-sm font-medium">Suggested improvements</h3>
+              <h3 className="mb-2 text-base">Suggested improvements</h3>
               <ol className="space-y-2">
                 {[...a.improvements].sort((x: Any, y: Any) => x.priority - y.priority).map((imp: Any) => (
                   <li
@@ -538,7 +538,7 @@ export function ExperimentView(props: {
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="rounded-lg border border-border p-3 text-sm">
-                <h3 className="mb-2 font-medium">D1 · Only supported claims?</h3>
+                <h3 className="mb-2 text-lg">D1 · Only supported claims?</h3>
                 {!rev.claim_check ? (
                   <p className="text-muted-foreground">Pending…</p>
                 ) : (
@@ -570,7 +570,7 @@ export function ExperimentView(props: {
                 )}
               </div>
               <div className="rounded-lg border border-border p-3 text-sm">
-                <h3 className="mb-2 font-medium">Functional check (user flow)</h3>
+                <h3 className="mb-2 text-lg">Functional check (user flow)</h3>
                 {!rev.functional_check ? (
                   <p className="text-muted-foreground">Pending…</p>
                 ) : (
@@ -593,7 +593,7 @@ export function ExperimentView(props: {
             </div>
             {exp.decision_rule && (
               <div className="rounded-lg border border-border p-3 text-sm">
-                <h3 className="mb-1 font-medium">Pre-registered decision rule (locked by approval)</h3>
+                <h3 className="mb-1 text-lg">Pre-registered decision rule (locked by approval)</h3>
                 <p>
                   <b>Metric:</b> {exp.decision_rule.metric}. <b>Conversion event:</b> {exp.decision_rule.conversion_event}.
                 </p>

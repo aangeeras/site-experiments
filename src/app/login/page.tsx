@@ -49,7 +49,7 @@ export default function LoginPage() {
     <div className="flex min-h-dvh items-center justify-center px-6 py-12">
       <div className="w-full max-w-md">
         <div className="mb-8 space-y-3">
-          <h1 className="font-display text-4xl sm:text-5xl lowercase tracking-wide leading-none [-webkit-text-stroke:0.7px_currentColor]">
+          <h1 className="font-display text-5xl sm:text-6xl leading-none">
             site-
             <span className="text-primary">experiments</span>
           </h1>
@@ -62,7 +62,7 @@ export default function LoginPage() {
         {/* Password-only sign-in */}
         <div>
           <div className="rounded-xl border border-border bg-card/60 p-8 backdrop-blur-xl">
-            <h2 className="text-xl font-semibold">Enter password</h2>
+            <h2 className="text-2xl">Enter password</h2>
             <p className="mt-1 text-sm text-muted-foreground">
               Shared access — ask a teammate for the password.
             </p>
