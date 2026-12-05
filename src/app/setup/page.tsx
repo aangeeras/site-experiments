@@ -16,11 +16,11 @@ const D1_VARS: Var[] = [
   { name: "SESSION_SECRET", required: true, why: "Signs the sign-in cookie. Generate: openssl rand -hex 32" },
 ];
 const COMMON_VARS: Var[] = [
-  { name: "GROQ_API_KEY", required: false, why: `Optional: call Groq directly (${DEFAULT_GROQ_MODEL}) before OpenRouter.` },
-  { name: "OPENROUTER_API_KEY", required: false, why: `Text (${DEFAULT_MODEL} on Groq/Cerebras via OpenRouter) and screenshots (${DEFAULT_VISION_MODEL}). Set this or GROQ_API_KEY.` },
+  { name: "GROQ_API_KEY", required: false, why: `Call Groq directly (${DEFAULT_GROQ_MODEL}) before OpenRouter.` },
+  { name: "OPENROUTER_API_KEY", required: false, why: `Text (${DEFAULT_MODEL} on Groq/Cerebras via OpenRouter) and screenshots (${DEFAULT_VISION_MODEL}). Needed unless GROQ_API_KEY is set.` },
   { name: "WORKFLOW_SECRET", required: true, why: "Internal job endpoints. Generate: openssl rand -hex 32" },
   { name: "WORKFLOW_API_TOKEN", required: false, why: "Only for the npm run improve CLI" },
-  { name: "AI_GATEWAY_API_KEY", required: false, why: "Jev audits (or set JEV_MODE=mock)" },
+  { name: "AI_GATEWAY_API_KEY", required: false, why: "Jev audits of claims and findings. Without it, those decisions go to a human (or set JEV_MODE=mock)" },
   { name: "EXA_API_KEY", required: false, why: "Optional comparable-product evidence" },
 ];
 
@@ -34,8 +34,8 @@ export default function SetupPage() {
         <p className="text-sm text-muted-foreground">
           {d1 ? (
             <>
-              Set the secrets below on the Worker (<code>npx wrangler secret put NAME</code>, or Worker → Settings →
-              Variables and Secrets), apply <code>migrations/</code> to the D1 database, then reload.
+              Add the secrets marked ❌ on the Worker (Worker → Settings → Variables and Secrets, type Secret, or{" "}
+              <code>npx wrangler secret put NAME</code>), then reload. The database sets itself up on first use.
             </>
           ) : (
             <>
@@ -52,7 +52,7 @@ export default function SetupPage() {
             const llmMissing = !process.env.GROQ_API_KEY && !process.env.OPENROUTER_API_KEY;
             return (
               <tr key={v.name} className="border-t border-border align-top">
-                <td className="py-2 pr-3">{set ? "✅" : v.required || (llmMissing && v.name.endsWith("_API_KEY") && /GROQ|OPENROUTER/.test(v.name)) ? "❌" : "⚪️"}</td>
+                <td className="py-2 pr-3">{set ? "✅" : v.required || (llmMissing && v.name === "OPENROUTER_API_KEY") ? "❌" : "⚪️"}</td>
                 <td className="py-2 pr-3 font-mono text-xs">{v.name}</td>
                 <td className="py-2 text-muted-foreground">
                   {v.required ? "" : "(optional) "}
