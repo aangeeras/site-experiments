@@ -36,9 +36,9 @@ Needs the **Workers Paid** plan: the bundle is ~4.6 MB gzipped (free plan limit 
    - `EXA_API_KEY` (optional)
 4. In `wrangler.jsonc` `vars`: set `APP_URL` to the Worker's URL.
 5. Deploy: `npm run cf:deploy`.
-   With **Workers Builds** (Cloudflare building from GitHub), use:
-   - Build command: `npx opennextjs-cloudflare build`
-   - Deploy command: `npx wrangler deploy`
+   With **Workers Builds** (Cloudflare building from GitHub), the defaults work: `npm run build` builds the
+   Worker bundle with OpenNext when `WORKERS_CI=1` (set by Workers Builds; see `scripts/build.mjs`), then
+   `npx wrangler deploy` deploys it.
 6. Turn on **Smart Placement** (Worker → Settings → Placement).
 
 To use Supabase on Workers instead of D1, put `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` in `.env` before building and set `SUPABASE_SERVICE_ROLE_KEY`; the app then uses Supabase and Supabase Auth.
