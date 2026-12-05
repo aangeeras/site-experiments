@@ -3,7 +3,7 @@ import { readSession, TEAM_USER } from "./session";
 
 // A stand-in for the supabase-js client backed by Cloudflare D1 (SQLite),
 // implementing only the query-builder calls this app makes (the same surface
-// as local-db.ts). The schema is migrations/0001_init.sql.
+// as local-db.ts). The schema is migrations/0001_init.sql, applied on first use.
 //
 // What it handles that Postgres did for us:
 //  - JSON columns are TEXT in SQLite: encoded on write, decoded on read.
@@ -43,6 +43,21 @@ let override: D1 | null = null;
 export function setD1ForTests(db: D1 | null) {
   override = db;
 }
+/** Tests: apply the generated schema the way the Worker does on first use. */
+export const ensureSchemaForTests = (db: D1) => ensureSchema(db);
+
+// The schema is applied on first use in each isolate, so a fresh database
+// (Wrangler creates it on first deploy) needs no manual migration step. The
+// statements are idempotent; once the tables exist this is a single lookup.
+let schemaReady: Promise<void> | null = null;
+async function ensureSchema(db: D1): Promise<void> {
+  const { results } = await db
+    .prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('icps','experiments','decision_audits')")
+    .all<{ n: number }>();
+  if (results[0]?.n === 3) return;
+  const { D1_SCHEMA } = await import("./d1-schema");
+  await db.batch(D1_SCHEMA.map((s) => db.prepare(s)));
+}
 
 async function d1(): Promise<D1> {
   if (override) return override;
@@ -50,6 +65,13 @@ async function d1(): Promise<D1> {
   const { env } = await getCloudflareContext({ async: true });
   const db = (env as unknown as { DB?: D1 }).DB;
   if (!db) throw new Error("D1 binding DB is missing: add it to wrangler.jsonc (d1_databases)");
+  if (!schemaReady) {
+    schemaReady = ensureSchema(db).catch((e) => {
+      schemaReady = null;
+      throw e;
+    });
+  }
+  await schemaReady;
   return db;
 }
 

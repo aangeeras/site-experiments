@@ -25,16 +25,8 @@ The same code deploys to **Railway** (a long-running Node server) or **Cloudflar
 ## 2b. Cloudflare Workers (D1)
 Needs the **Workers Paid** plan: the bundle is ~4.6 MB gzipped (free plan limit 3 MB), and it uses Queues.
 
-1. Create the database and queue (once):
-   ```bash
-   npx wrangler d1 create site-experiments
-   npx wrangler queues create site-experiments-steps
-   ```
-   Put the printed `database_id` into `wrangler.jsonc` → `d1_databases`.
-2. Apply the schema (`migrations/0001_init.sql`), and again whenever a new migration is added:
-   ```bash
-   npx wrangler d1 migrations apply site-experiments --remote
-   ```
+1. Database and queue: nothing to do. With no `database_id` in `wrangler.jsonc`, the first `wrangler deploy` creates the D1 database `site-experiments` and the queue `site-experiments-steps`, and the app applies the schema (`migrations/`) itself the first time it uses the database.
+2. When you change the schema: add a new idempotent file to `migrations/`, run `npm run gen:d1-schema`, and (optionally, for Wrangler's own migration history) `npx wrangler d1 migrations apply site-experiments --remote`.
 3. Secrets (`npx wrangler secret put NAME`, or Worker → Settings → Variables and Secrets):
    - `APP_PASSWORD`: the shared team password for signing in
    - `SESSION_SECRET`: signs the sign-in cookie (`openssl rand -hex 32`)
