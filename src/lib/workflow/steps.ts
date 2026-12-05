@@ -19,6 +19,7 @@ import type { Teardown } from "./teardown/schemas";
 import { makeDecisionRule, type DecisionRule } from "./stats";
 import { FindingsSchema } from "./schemas";
 import { loadReport } from "./report";
+import { prepareVoc, readVoc, vocSystemBlock } from "@/lib/voc";
 
 // The workflow as a set of short, idempotent steps. A driver (in-process on
 // Railway, Cloudflare Queue on Workers) calls advanceOnce(); each step does its
@@ -74,6 +75,7 @@ function teardownInput(exp: Exp, snap: { html: string; blocks: Block[]; source_n
     goal: exp.intended_action,
     request: TeardownRequestSchema.parse(exp.teardown_request ?? {}),
     landingForms: summarizeHtml(snap.html, url ?? "landing page", "landing", "landing page HTML"),
+    vocSystem: vocSystemBlock(readVoc(exp.teardown_request)),
   };
 }
 
@@ -82,6 +84,18 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
   async assess(db, id) {
     const { exp, snap, icp } = await load(db, id);
     if (!icp) throw new Error("No ICP chosen");
+    // Before anything is written: read the voice-of-customer analysis in full
+    // and store its digest, so retries and later steps reuse the same reading.
+    const voc = readVoc(exp.teardown_request);
+    if (voc && voc.choice !== "none" && !voc.read_at) {
+      const prepared = await prepareVoc(voc, icpForPrompt(icp));
+      exp.teardown_request = { ...(exp.teardown_request ?? {}), voc: prepared };
+      const { error } = await db
+        .from("experiments")
+        .update({ teardown_request: exp.teardown_request, updated_at: new Date().toISOString() })
+        .eq("id", id);
+      if (error) throw new Error(`saving the voice-of-customer reading failed: ${error.message}`);
+    }
     const teardown = await runTeardown(teardownInput(exp, snap, icp));
     const cta = snap.blocks.find((b) => b.id === exp.primary_cta_id);
     const decision_rule = makeDecisionRule({
@@ -134,6 +148,7 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
       fix: exp.assessment.chosen_fix,
       feedback,
       previous,
+      vocSystem: vocSystemBlock(readVoc(exp.teardown_request)),
     });
     const variantHtml = applyChanges(snap.html, changes);
     const hash = await contentHash({ baselineSha: snap.sha256, changes, decisionRule: exp.decision_rule });

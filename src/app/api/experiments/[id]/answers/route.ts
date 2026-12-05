@@ -5,6 +5,8 @@ import { createServiceSupabase } from "@/lib/supabase/service";
 import { kick } from "@/lib/workflow/driver";
 import { addCtaToBaseline } from "@/lib/workflow/add-cta";
 import { TeardownRequestSchema, defaultRequestFor } from "@/lib/workflow/teardown/request";
+import { VOC_MAX_CHARS, vocChoiceRecord, vocConnected } from "@/lib/voc";
+import { sheetsToText, xlsxToSheets } from "@/lib/xlsx-text";
 
 const Body = z
   .object({
@@ -16,6 +18,16 @@ const Body = z
     new_cta_text: z.string().trim().min(2).max(60).optional(),
     // Optional <teardown_request> fields from the master prompt.
     teardown_request: TeardownRequestSchema.partial().optional(),
+    // Voice of customer for this run: the connected analysis, the user's own
+    // (pasted text, or an attached .xlsx as base64), or none.
+    voc: z
+      .object({
+        choice: z.enum(["connected", "upload", "none"]),
+        text: z.string().max(VOC_MAX_CHARS * 2).optional(),
+        xlsx_base64: z.string().max(12_000_000).optional(),
+        file_name: z.string().max(200).optional(),
+      })
+      .optional(),
   })
   .refine((b) => !!b.primary_cta_id !== !!b.new_cta_text, {
     message: "Give either primary_cta_id or new_cta_text",
@@ -41,8 +53,27 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   const teardown_request = {
     ...given,
     company_context: given.company_context.trim() || defaults.company_context || "",
-  };
+  } as Record<string, unknown>;
   if (exp.status !== "needs_input") return NextResponse.json({ error: "Experiment is not waiting for answers" }, { status: 409 });
+
+  // Default: the connected analysis when there is one.
+  const connected = vocConnected();
+  const vocIn = parsed.data.voc ?? { choice: connected ? "connected" : "none" };
+  if (vocIn.choice === "connected" && !connected) {
+    return NextResponse.json({ error: "No voice-of-customer file is connected. Add one to prompts/voc/." }, { status: 400 });
+  }
+  let vocText = vocIn.text ?? "";
+  if (vocIn.choice === "upload" && vocIn.xlsx_base64) {
+    try {
+      vocText = sheetsToText(xlsxToSheets(Uint8Array.from(atob(vocIn.xlsx_base64), (c) => c.charCodeAt(0))));
+    } catch {
+      return NextResponse.json({ error: "Couldn't read that spreadsheet. Export it as .xlsx or .csv and try again." }, { status: 400 });
+    }
+  }
+  if (vocIn.choice === "upload" && vocText.trim().length < 20) {
+    return NextResponse.json({ error: "The voice-of-customer analysis you gave is empty" }, { status: 400 });
+  }
+  const voc = vocChoiceRecord({ choice: vocIn.choice, text: vocText, label: vocIn.file_name ? `Uploaded: ${vocIn.file_name}` : vocIn.choice === "upload" ? "Pasted for this run" : undefined });
   const { data: icp } = await db.from("icps").select("id").eq("id", icp_id).eq("active", true).maybeSingle();
   if (!icp) return NextResponse.json({ error: "Unknown ICP" }, { status: 400 });
   const { data: snap } = await db.from("page_snapshots").select("html, blocks").eq("experiment_id", id).maybeSingle();
@@ -75,7 +106,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       intended_action,
       primary_cta_id,
       detected,
-      teardown_request,
+      teardown_request: { ...teardown_request, voc },
       status: "assessing",
       pending_step: "assess",
       lease_until: null,

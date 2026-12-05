@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { StatusBadge } from "./status-badge";
 import { StagedProgress } from "./progress";
+import { VocChoiceField, VocSummary, defaultVocChoice, vocChoiceReady, type VocChoice, type VocStatusProp } from "./voc-choice";
 import { TeardownView } from "./teardown-view";
 import type { Report } from "@/lib/workflow/report";
 
@@ -113,19 +114,26 @@ function WorkflowProgress({ exp, revisions }: { exp: Any; revisions: Any[] }) {
   const rewriting = exp.status === "generating" && revisions.length > 0;
   // One write + check pass per revision; a rewrite in progress adds a pass.
   const passes = Math.max(1, revisions.length + (rewriting ? 1 : 0));
-  const stages = [{ key: "assess", label: "Teardown: messaging, architecture and the scored checklist", expectedMs: 150000 }];
+  // Reading the voice-of-customer analysis comes first, inside the assess step.
+  const voc = exp.teardown_request?.voc;
+  const readsVoc = !!voc && voc.choice !== "none";
+  const stages = [
+    ...(readsVoc ? [{ key: "voc", label: "Reading your voice-of-customer analysis", expectedMs: 45000 }] : []),
+    { key: "assess", label: "Teardown: messaging, architecture and the scored checklist", expectedMs: 150000 },
+  ];
   for (let p = 1; p <= passes; p++) {
     stages.push(
       { key: `gen${p}`, label: p === 1 ? "Writing the variant" : `Rewrite ${p}`, expectedMs: 40000 },
       { key: `ver${p}`, label: p === 1 ? "Checking claims, the user flow and the projection" : `Re-check ${p}`, expectedMs: 60000 }
     );
   }
+  const offset = readsVoc ? 1 : 0;
   const current =
     exp.status === "assessing"
-      ? 0
-      : exp.status === "generating"
-        ? 1 + (passes - 1) * 2
-        : 2 + (Math.max(1, revisions.length) - 1) * 2;
+      ? readsVoc && !voc.read_at
+        ? 0
+        : offset
+      : offset + (exp.status === "generating" ? 1 + (passes - 1) * 2 : 2 + (Math.max(1, revisions.length) - 1) * 2);
   const lastFeedback = revisions[0]?.feedback as string | undefined;
   return (
     <div className="rounded-xl border border-border bg-muted/40 p-4">
@@ -161,6 +169,7 @@ export function ExperimentView(props: {
   audits: Any[];
   report: Report | null;
   requestDefaults?: Record<string, string>;
+  vocStatus?: VocStatusProp;
 }) {
   const { exp, snap, icps, revisions, approvals, report } = props;
   const router = useRouter();
@@ -209,6 +218,7 @@ export function ExperimentView(props: {
   }));
   const [action, setAction] = useState<string>(exp.intended_action ?? (ctas[0] ? `Click "${ctas[0].text}"` : `Click "Get started"`));
   const [note, setNote] = useState("");
+  const [voc, setVoc] = useState<VocChoice>(() => defaultVocChoice(props.vocStatus ?? null));
   const [rolloutArm, setRolloutArm] = useState<"A" | "B">("B");
 
   const blockText = useMemo(() => new Map<string, string>((snap?.blocks ?? []).map((b: Any) => [b.id, b.text])), [snap]);
@@ -288,6 +298,7 @@ export function ExperimentView(props: {
                     ...(ctas.length === 0 ? { new_cta_text: newCta.trim() } : { primary_cta_id: ctaId }),
                     icp_id: icpId,
                     intended_action: action,
+                    voc,
                     teardown_request: {
                       ...Object.fromEntries(Object.entries(req).filter(([k]) => k !== "additional_pages_in_scope")),
                       additional_pages_in_scope: req.additional_pages_in_scope
@@ -301,6 +312,7 @@ export function ExperimentView(props: {
               );
             }}
           >
+            <VocChoiceField status={props.vocStatus ?? null} value={voc} onChange={setVoc} />
             <fieldset className="space-y-2">
               <legend className="mb-2 text-sm font-medium">Who is this page for?</legend>
               <div className="grid gap-2 sm:grid-cols-2">
@@ -389,7 +401,7 @@ export function ExperimentView(props: {
             </details>
             <Button
               type="submit"
-              disabled={!icpId || (ctas.length ? !ctaId : newCta.trim().length < 2) || action.length < 3 || busy === "answers"}
+              disabled={!icpId || (ctas.length ? !ctaId : newCta.trim().length < 2) || action.length < 3 || !vocChoiceReady(voc) || busy === "answers"}
             >
               {busy === "answers" ? "Starting…" : "Run the teardown"}
             </Button>
@@ -408,7 +420,10 @@ export function ExperimentView(props: {
         {!a ? (
           <p className="text-sm text-muted-foreground">{exp.status === "assessing" ? "Running the teardown…" : "Not run yet."}</p>
         ) : a.version === 1 ? (
-          <TeardownView t={a} experimentId={exp.id} />
+          <div className="space-y-4">
+            <VocSummary voc={exp.teardown_request?.voc} />
+            <TeardownView t={a} experimentId={exp.id} />
+          </div>
         ) : (
           <div className="space-y-5">
             <div className="flex flex-wrap items-end gap-6">

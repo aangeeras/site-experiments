@@ -14,6 +14,8 @@ export async function generateVariant(opts: {
   fix: { problem: string; fix: string; draft_copy?: string };
   feedback?: string | null;
   previous?: AppliedChange[] | null;
+  /** Voice-of-customer block for the system prompt (empty when skipped). */
+  vocSystem?: string;
 }): Promise<{ changes: AppliedChange[]; summary: string; rejected: unknown[]; usage: LlmUsage }> {
 
   const { data, usage } = await jsonCall({
@@ -23,7 +25,7 @@ export async function generateVariant(opts: {
 - "cta": replace the label of an existing CTA block (its link destination never changes),
 - "move_before": move a block (with its section) before another block to change content hierarchy.
 Hard rules: preserve every supported product claim; never add numbers, customer names, certifications, guarantees, rankings or capabilities that are not already on the page; never strengthen a claim or drop qualifiers like "up to". Do not add speed, time-frame or outcome promises ("fast", "in minutes", "this quarter", "look credible") unless the page already makes them.
-The ICP's pains and goals describe the READER. Use them to choose which existing claims to lead with and how to address the reader, never as new promises about what the product does. Test ONE hypothesis: every edit must serve it.`,
+The ICP's pains and goals describe the READER. Use them to choose which existing claims to lead with and how to address the reader, never as new promises about what the product does. Test ONE hypothesis: every edit must serve it.${opts.vocSystem ? "\nUse the voice-of-customer analysis below for the reader's words, priorities and objections; it never licenses a new product claim." : ""}${opts.vocSystem ?? ""}`,
     user: `${icpForPrompt(opts.icp)}
 Intended action: ${opts.intendedAction}${opts.primaryCtaId ? ` (primary CTA block [${opts.primaryCtaId}])` : ""}
 
