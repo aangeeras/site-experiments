@@ -8,7 +8,14 @@ function req(name: string): string {
   return v;
 }
 
-export const DEFAULT_MODEL = "google/gemma-4-31b-it:free";
+// OpenRouter text model: gpt-oss-120b served by fast providers (see
+// DEFAULT_OPENROUTER_PROVIDERS), so one OpenRouter key gives Groq-like speed.
+export const DEFAULT_MODEL = "openai/gpt-oss-120b";
+// Screenshots need image input, which gpt-oss lacks: free Gemma 4 31B.
+export const DEFAULT_VISION_MODEL = "google/gemma-4-31b-it:free";
+// OpenRouter provider order for the text model (fastest first). OpenRouter
+// falls back to other providers if these are down.
+export const DEFAULT_OPENROUTER_PROVIDERS = ["groq", "cerebras"];
 export const DEFAULT_FALLBACKS = ["nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-26b-a4b-it"];
 export const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
 export const DEFAULT_GROQ_VISION_MODEL = "qwen/qwen3.8-27b";
@@ -28,25 +35,38 @@ export const env = {
   get groqVisionModel() {
     return process.env.GROQ_VISION_MODEL || DEFAULT_GROQ_VISION_MODEL;
   },
+  /** How long gpt-oss reasons before answering (low = fastest). REASONING_EFFORT,
+   *  or the older GROQ_REASONING_EFFORT; applies on Groq and OpenRouter. */
   get groqReasoningEffort(): "low" | "medium" | "high" {
-    const v = process.env.GROQ_REASONING_EFFORT;
+    const v = process.env.REASONING_EFFORT || process.env.GROQ_REASONING_EFFORT;
     return v === "medium" || v === "high" ? v : "low";
   },
-  /** OpenRouter: backup for text, primary for screenshots (free vision model). */
+  /** OpenRouter: main text model when Groq isn't configured, and screenshots. */
   get openrouterKey() {
     return process.env.OPENROUTER_API_KEY || null;
   },
   /** Short label for the UI: which model answers text calls first. */
   get primaryModelLabel() {
-    return process.env.GROQ_API_KEY ? `Groq · ${this.groqModel}` : `OpenRouter · ${this.openrouterModel}`;
+    if (process.env.GROQ_API_KEY) return `Groq · ${this.groqModel}`;
+    const via = this.openrouterModel.startsWith("openai/gpt-oss") && this.openrouterProviders.length ? ` via ${this.openrouterProviders.join("/")}` : "";
+    return `OpenRouter · ${this.openrouterModel}${via}`;
   },
-  /** Default: free, open-weight Gemma 4 31B (text + image input). */
+  /** Default: open-weight gpt-oss-120b on fast providers (text only). */
   get openrouterModel() {
     return process.env.OPENROUTER_MODEL || DEFAULT_MODEL;
   },
   /** Model for screenshot transcription; must accept image input. */
   get openrouterVisionModel() {
-    return process.env.OPENROUTER_VISION_MODEL || this.openrouterModel;
+    return process.env.OPENROUTER_VISION_MODEL || DEFAULT_VISION_MODEL;
+  },
+  /** Preferred OpenRouter providers for the text model, fastest first.
+   *  OPENROUTER_PROVIDERS="" turns the preference off. */
+  get openrouterProviders(): string[] {
+    const raw = process.env.OPENROUTER_PROVIDERS ?? DEFAULT_OPENROUTER_PROVIDERS.join(",");
+    return raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
   },
   /** Tried in order when the primary is rate-limited or down (OpenRouter
    *  `models` fallback). Free open-weight first, then a cheap paid one that

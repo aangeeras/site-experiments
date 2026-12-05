@@ -31,7 +31,7 @@ Needs the **Workers Paid** plan: the bundle is ~4.6 MB gzipped (free plan limit 
    - `APP_PASSWORD`: the shared team password for signing in
    - `SESSION_SECRET`: signs the sign-in cookie (`openssl rand -hex 32`)
    - `WORKFLOW_SECRET`, `WORKFLOW_API_TOKEN` (`openssl rand -hex 32` each)
-   - `GROQ_API_KEY` and/or `OPENROUTER_API_KEY`
+   - `OPENROUTER_API_KEY` (`GROQ_API_KEY` is optional: Groq direct, tried first)
    - `AI_GATEWAY_API_KEY` for Jev, or set the var `JEV_MODE` to `mock`
    - `EXA_API_KEY` (optional)
 4. In `wrangler.jsonc` `vars`: set `APP_URL` to the Worker's URL.

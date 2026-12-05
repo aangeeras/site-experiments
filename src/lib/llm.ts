@@ -5,7 +5,8 @@ import { env } from "@/lib/env";
 
 // Every runtime model call goes through jsonCall(). Providers are tried in
 // order; both are OpenAI-compatible, so one SDK covers them:
-//   text:   Groq (fast; GROQ_MODEL, default openai/gpt-oss-120b) → OpenRouter
+//   text:   Groq direct (if GROQ_API_KEY) → OpenRouter (default gpt-oss-120b,
+//           routed to Groq/Cerebras for speed, then the fallback models)
 //   images: OpenRouter (free Gemma 4 with vision) → Groq (GROQ_VISION_MODEL)
 // A provider that is rate-limited, overloaded or erroring hands the call to
 // the next one instead of failing the step.
@@ -57,9 +58,14 @@ export function routes(vision: boolean): Route[] {
     : null;
   const orModel = vision ? env.openrouterVisionModel : env.openrouterModel;
   const fallbacks = env.openrouterFallbacks.filter((m) => m !== orModel);
-  const openrouter: Route | null = env.openrouterKey
-    ? { provider: "openrouter", model: orModel, extra: fallbacks.length ? { models: [orModel, ...fallbacks] } : {} }
-    : null;
+  const extra: Record<string, unknown> = fallbacks.length ? { models: [orModel, ...fallbacks] } : {};
+  if (!vision && orModel.startsWith("openai/gpt-oss")) {
+    // Same "low" reasoning as on Groq, and the fastest providers first. With
+    // allow_fallbacks, OpenRouter uses other providers if these are down.
+    extra.reasoning = { effort: env.groqReasoningEffort };
+    if (env.openrouterProviders.length) extra.provider = { order: env.openrouterProviders, allow_fallbacks: true };
+  }
+  const openrouter: Route | null = env.openrouterKey ? { provider: "openrouter", model: orModel, extra } : null;
   const order = vision ? [openrouter, groq] : [groq, openrouter];
   const out = order.filter((r): r is Route => r !== null && !disabled.has(r.provider));
   if (!out.length) throw new Error("No LLM provider configured: set GROQ_API_KEY and/or OPENROUTER_API_KEY");

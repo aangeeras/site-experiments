@@ -47,17 +47,18 @@ link | screenshot | .html | .txt
 
 ## Cost
 
-All model calls go through OpenRouter. The defaults are **free, open-weight models**:
-- `google/gemma-4-31b-it:free` for text and screenshots
-- `nvidia/nemotron-3.5-super-vl:free` as a fallback
+All model calls go through **OpenRouter** (one key):
+- Text: `openai/gpt-oss-120b` (open weights), routed to **Groq or Cerebras** for speed with low reasoning effort. About **$0.35 / $0.75 per 1M input/output tokens**.
+- Screenshots: `google/gemma-4-31b-it:free` (gpt-oss has no image input).
+- Fallbacks if the main model is unavailable: `nvidia/nemotron-3.5-super-vl:free`, then `google/gemma-4-26b-a4b-it` (paid, ~$0.07 / $0.23 per 1M).
 
-One experiment makes about 6 LLM calls (~30k input / ~8k output tokens), so it costs **$0** on the free tier.
+One experiment makes about 6 LLM calls (~30k input / ~8k output tokens), so it costs about **$0.017**: roughly 300 experiments per $5. The teardown makes several calls per page, so check real usage after a few runs.
 
-The catch is OpenRouter's rate limits on `:free` models: a per-minute cap, plus a daily cap that is higher when the account holds credits. The client waits and retries on 429s. If the free models are busy, it falls back to `google/gemma-4-26b-a4b-it`, also open weights, which costs about **$0.004 per experiment** and only bills if the account has credits. Remove it from `OPENROUTER_FALLBACK_MODELS` to stay strictly free.
+To keep it free instead, set `OPENROUTER_MODEL=google/gemma-4-31b-it:free` and `OPENROUTER_PROVIDERS=` (slower, and rate-limited). A `GROQ_API_KEY` is optional: if set, text calls go to Groq directly first.
 
 Jev costs about $0.04 per million input tokens, so a fraction of a cent per decision.
 
-Smaller open models are less reliable at strict JSON than frontier models. Every call is schema-validated and retried once with the validation error, and failures surface on the experiment page.
+Every call is schema-validated and retried once with the validation error, and failures surface on the experiment page.
 
 ## How each requirement is met
 

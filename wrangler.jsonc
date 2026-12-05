@@ -9,13 +9,16 @@
   "observability": { "enabled": true },
 
   // Non-secret config. Secrets are set with `wrangler secret put <NAME>`:
-  //   APP_PASSWORD, SESSION_SECRET (sign-in), GROQ_API_KEY and/or OPENROUTER_API_KEY,
+  //   APP_PASSWORD, SESSION_SECRET (sign-in), OPENROUTER_API_KEY (GROQ_API_KEY optional),
   //   WORKFLOW_SECRET, WORKFLOW_API_TOKEN, AI_GATEWAY_API_KEY, EXA_API_KEY (optional).
   "vars": {
     "DEPLOY_TARGET": "cloudflare",
     "JEV_MODE": "live",
-    "GROQ_MODEL": "openai/gpt-oss-120b",
-    "OPENROUTER_MODEL": "google/gemma-4-31b-it:free"
+    // Text: gpt-oss-120b through OpenRouter, served by Groq/Cerebras for speed.
+    // Screenshots: free Gemma 4 31B (gpt-oss has no image input).
+    "OPENROUTER_MODEL": "openai/gpt-oss-120b",
+    "OPENROUTER_VISION_MODEL": "google/gemma-4-31b-it:free",
+    "OPENROUTER_PROVIDERS": "groq,cerebras"
     // "APP_URL": "https://site-experiments.<your-subdomain>.workers.dev",
     // The database is D1 (below). To use Supabase instead, put NEXT_PUBLIC_SUPABASE_URL /
     // NEXT_PUBLIC_SUPABASE_ANON_KEY in .env before building and set SUPABASE_SERVICE_ROLE_KEY.
