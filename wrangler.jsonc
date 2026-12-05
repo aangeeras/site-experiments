@@ -7,6 +7,9 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
   "observability": { "enabled": true },
+  // Don't wrap functions in esbuild's __name(): next-themes inlines its script
+  // with fn.toString(), and the browser has no __name, so every page threw.
+  "keep_names": false,
 
   // Non-secret config. Secrets are set with `wrangler secret put <NAME>`:
   //   APP_PASSWORD, SESSION_SECRET (sign-in), OPENROUTER_API_KEY (GROQ_API_KEY optional),
