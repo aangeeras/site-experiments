@@ -1,0 +1,33 @@
+{
+  // Cloudflare Workers deploy (npm run cf:deploy). Railway ignores this file.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "site-experiments",
+  "main": "worker/custom-worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  "observability": { "enabled": true },
+
+  // Non-secret config. Secrets (GROQ_API_KEY, OPENROUTER_API_KEY, SUPABASE_SERVICE_ROLE_KEY,
+  // AI_GATEWAY_API_KEY, WORKFLOW_SECRET, WORKFLOW_API_TOKEN, EXA_API_KEY) are
+  // set with `wrangler secret put <NAME>`.
+  "vars": {
+    "DEPLOY_TARGET": "cloudflare",
+    "JEV_MODE": "live",
+    "GROQ_MODEL": "openai/gpt-oss-120b",
+    "OPENROUTER_MODEL": "google/gemma-4-31b-it:free"
+    // "APP_URL": "https://site-experiments.<your-subdomain>.workers.dev",
+    // "NEXT_PUBLIC_SUPABASE_URL" / "NEXT_PUBLIC_SUPABASE_ANON_KEY" are inlined at build time from .env
+  },
+
+  // One message per workflow step. Consumer = queue() in worker/custom-worker.ts.
+  "queues": {
+    "producers": [{ "binding": "WORKFLOW_QUEUE", "queue": "site-experiments-steps" }],
+    "consumers": [
+      { "queue": "site-experiments-steps", "max_batch_size": 1, "max_retries": 3 }
+    ]
+  },
+
+  // Sweeper for stalled steps.
+  "triggers": { "crons": ["*/2 * * * *"] }
+}
