@@ -36,7 +36,7 @@ export function AppSidebar({ email, model }: { email: string; model: string }) {
               className={cn(
                 "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
                 active
-                  ? "bg-sidebar-accent text-sidebar-accent-foreground ring-1 ring-primary/25"
+                  ? "bg-sidebar-accent text-sidebar-accent-foreground ring-1 ring-border"
                   : "text-sidebar-foreground/70 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
               )}
             >

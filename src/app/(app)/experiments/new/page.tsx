@@ -203,8 +203,8 @@ export default function NewExperimentPage() {
           attach(e.dataTransfer.files?.[0]);
         }}
         className={cn(
-          "rounded-2xl border bg-card/60 shadow-sm transition-colors focus-within:border-primary/60",
-          dragging ? "border-primary border-dashed bg-primary/5" : "border-border"
+          "rounded-2xl border bg-card/60 shadow-sm transition-colors focus-within:border-foreground/30",
+          dragging ? "border-foreground/40 border-dashed bg-muted/40" : "border-border"
         )}
       >
         {file && (
