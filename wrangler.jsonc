@@ -10,6 +10,10 @@
   // Don't wrap functions in esbuild's __name(): next-themes inlines its script
   // with fn.toString(), and the browser has no __name, so every page threw.
   "keep_names": false,
+  // Keep variables added in the dashboard when a deploy runs. Without this,
+  // every deploy replaced dashboard Text variables with the "vars" below, so
+  // keys added as Text (not Secret) vanished on the next push.
+  "keep_vars": true,
 
   // Non-secret config. Secrets are set with `wrangler secret put <NAME>`:
   //   APP_PASSWORD, SESSION_SECRET (sign-in), OPENROUTER_API_KEY (GROQ_API_KEY optional),

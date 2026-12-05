@@ -35,7 +35,8 @@ export default function SetupPage() {
           {d1 ? (
             <>
               Add the secrets marked ❌ on the Worker (Worker → Settings → Variables and Secrets, type Secret, or{" "}
-              <code>npx wrangler secret put NAME</code>), then reload. The database sets itself up on first use.
+              <code>npx wrangler secret put NAME</code>), then reload. Choose type <b>Secret</b>, not Text: secrets stay
+              hidden and always survive deploys. The database sets itself up on first use.
             </>
           ) : (
             <>
