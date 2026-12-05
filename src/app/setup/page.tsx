@@ -27,12 +27,22 @@ const COMMON_VARS: Var[] = [
 export default function SetupPage() {
   const d1 = backend() === "d1";
   const VARS = [...(d1 ? D1_VARS : SUPABASE_VARS), ...COMMON_VARS];
+  const llmMissing = !process.env.GROQ_API_KEY && !process.env.OPENROUTER_API_KEY;
+  const ready = !llmMissing && VARS.every((v) => !v.required || !!process.env[v.name]);
   return (
     <div className="mx-auto max-w-2xl px-4 py-12 space-y-6">
       <div className="space-y-2">
-        <h1 className="text-3xl">Setup needed</h1>
+        <h1 className="text-3xl">{ready ? "All set" : "Setup needed"}</h1>
         <p className="text-sm text-muted-foreground">
-          {d1 ? (
+          {ready ? (
+            <>
+              Everything required is configured.{" "}
+              <a href="/login" className="font-medium text-foreground underline underline-offset-4">
+                Sign in
+              </a>
+              . Optional keys (⚪️) can be added any time.
+            </>
+          ) : d1 ? (
             <>
               Add the secrets marked ❌ on the Worker (Worker → Settings → Variables and Secrets, type Secret, or{" "}
               <code>npx wrangler secret put NAME</code>), then reload. Choose type <b>Secret</b>, not Text: secrets stay
@@ -50,7 +60,6 @@ export default function SetupPage() {
         <tbody>
           {VARS.map((v) => {
             const set = !!process.env[v.name];
-            const llmMissing = !process.env.GROQ_API_KEY && !process.env.OPENROUTER_API_KEY;
             return (
               <tr key={v.name} className="border-t border-border align-top">
                 <td className="py-2 pr-3">{set ? "✅" : v.required || (llmMissing && v.name === "OPENROUTER_API_KEY") ? "❌" : "⚪️"}</td>
