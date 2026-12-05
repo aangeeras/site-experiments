@@ -1,25 +1,15 @@
 import type { Metadata } from "next";
-import { JetBrains_Mono, Major_Mono_Display } from "next/font/google";
+import { GeistSans } from "geist/font/sans";
+import { GeistMono } from "geist/font/mono";
+import { GeistSerifRegular } from "geist/font/serif/regular";
 import { ThemeProvider } from "@/components/theme-provider";
 import "./globals.css";
 
-// JetBrains Mono — body text + mono UI accents (buttons, code chips, KPI
-// numbers). Feeds `--font-sans` / `--font-mono`.
-const jetbrainsMono = JetBrains_Mono({
-  variable: "--font-mono",
-  subsets: ["latin"],
-  weight: ["400", "500", "700"],
-});
-
-// Major Mono Display — headings + subheadings only, via `--font-display` (page
-// H1s) and `--font-heading` (Card/Dialog titles). A geometric display
-// monospace; single weight (400). Heading elements add `uppercase` +
-// `tracking-wide`. Body stays JetBrains Mono.
-const majorMono = Major_Mono_Display({
-  variable: "--font-display",
-  subsets: ["latin"],
-  weight: "400",
-});
+// Geist Sans: body and UI text (`--font-sans`).
+// Geist Mono: mono accents such as code chips and KPI numbers (`--font-mono`).
+// Geist Serif: headings and subheadings (`--font-display` for page H1s,
+// `--font-heading` for section, card and dialog titles). It ships one weight
+// (400), so headings stay at the normal weight rather than a faux bold.
 
 export const metadata: Metadata = {
   title: "Site Experiments",
@@ -36,7 +26,7 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${jetbrainsMono.variable} ${majorMono.variable} h-full antialiased`}
+      className={`${GeistSans.variable} ${GeistMono.variable} ${GeistSerifRegular.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
         <ThemeProvider

@@ -162,7 +162,7 @@ export default function NewExperimentPage() {
   return (
     <div className="mx-auto flex min-h-[calc(100dvh-10rem)] max-w-2xl flex-col justify-center gap-6">
       <div className="space-y-2 text-center">
-        <h1 className="text-2xl font-semibold">Which page should we improve?</h1>
+        <h1 className="text-4xl">Which page should we improve?</h1>
         <p className="text-sm text-muted-foreground">
           Paste a link or the page copy, or attach a screenshot, HTML or text file. I&apos;ll ask which ICP it&apos;s for, rate it,
           and draft a variant. Nothing goes live without your approval.

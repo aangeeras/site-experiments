@@ -39,7 +39,7 @@ export default async function EvalsPage() {
         const mock = items.some((i) => i.jev?.mode === "mock");
         return (
           <section key={label} className="mb-8">
-            <h2 className="mb-2 text-sm font-semibold">
+            <h2 className="mb-2 text-lg">
               {label}{" "}
               {mock && <span className="ml-2 rounded border border-amber-500/60 px-1.5 py-0.5 text-[10px] font-mono text-amber-500">JEV MOCK</span>}
             </h2>
