@@ -1,6 +1,5 @@
 import { redirect } from "next/navigation";
 import { AppSidebar } from "@/components/app-sidebar";
-import { ThemeToggle } from "@/components/theme-toggle";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { env } from "@/lib/env";
 import { disabledProviders } from "@/lib/llm";
@@ -35,7 +34,7 @@ export default async function AppLayout({
             Website improvement workflow
             {isLocalMode() && (
               <span
-                className="rounded-full border border-sky-500/50 px-2 py-0.5 text-[11px] font-mono text-sky-500"
+                className="rounded-full border border-border px-2 py-0.5 text-[11px] font-mono text-muted-foreground"
                 title="No Supabase keys: data is stored in .local-db on this machine, and there is no login."
               >
                 local mode
@@ -51,7 +50,6 @@ export default async function AppLayout({
             >
               Jev: {jevLive ? "live" : "MOCK"}
             </span>
-            <ThemeToggle />
           </div>
         </header>
         <main className="flex-1 px-4 sm:px-6 py-8 min-w-0">{children}</main>

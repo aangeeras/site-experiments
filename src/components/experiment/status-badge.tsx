@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 
 const TONE: Record<string, string> = {
-  needs_input: "border-sky-500/50 text-sky-500",
+  needs_input: "border-amber-500/50 text-amber-500",
   awaiting_approval: "border-amber-500/60 text-amber-500",
   rollout_pending: "border-amber-500/60 text-amber-500",
   active: "border-emerald-500/50 text-emerald-500",

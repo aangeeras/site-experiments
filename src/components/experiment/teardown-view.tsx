@@ -13,8 +13,8 @@ function ScoreChip({ c }: { c: CheckResult }) {
       title={s === null ? `N/A – ${c.na_reason}` : undefined}
       className={cn(
         "inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded px-1.5 font-mono text-xs font-semibold",
-        s === 2 && "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
-        s === 1 && "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+        s === 2 && "bg-emerald-500/15 text-emerald-600",
+        s === 1 && "bg-amber-500/15 text-amber-600",
         s === 0 && "bg-destructive/15 text-destructive",
         s === null && "bg-muted text-muted-foreground"
       )}
@@ -87,7 +87,7 @@ export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: s
             <div key={p.pillar} className={cn("rounded-lg border p-2", p.pillar === t.rollup.weakest_pillar ? "border-amber-500/60" : "border-border")}>
               <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                 {p.pillar}
-                {p.pillar === t.rollup.weakest_pillar && <span className="text-amber-600 dark:text-amber-400">weakest</span>}
+                {p.pillar === t.rollup.weakest_pillar && <span className="text-amber-600">weakest</span>}
               </div>
               <div className="text-lg font-semibold tabular-nums">
                 {pctText(p.pct)} <span className="text-xs font-normal text-muted-foreground">{p.earned}/{p.possible}</span>
@@ -119,14 +119,14 @@ export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: s
             <li
               key={f.rank}
               title={`${f.problem}\n\nFix: ${f.fix}${f.draft_copy ? `\n\nDraft copy: ${f.draft_copy}` : ""}\n\nResolves: ${f.checks.join(", ")} (${f.pillar})`}
-              className={cn("rounded-lg border px-3 py-2 text-sm leading-5", f.rank === t.chosen_fix.rank ? "border-primary bg-primary/5" : "border-border")}
+              className={cn("rounded-lg border px-3 py-2 text-sm leading-5", f.rank === t.chosen_fix.rank ? "border-foreground/30 bg-muted/60" : "border-border")}
             >
               <div className="flex min-w-0 items-center gap-2">
                 <span className="min-w-0 truncate font-medium">
                   {f.rank}. {f.problem}
                 </span>
                 <span className="shrink-0 text-xs text-muted-foreground">{f.pillar}</span>
-                {f.rank === t.chosen_fix.rank && <span className="ml-auto shrink-0 text-xs text-primary">tested here</span>}
+                {f.rank === t.chosen_fix.rank && <span className="ml-auto shrink-0 text-xs text-muted-foreground">tested here</span>}
               </div>
               <p className="line-clamp-2">
                 {f.draft_copy ? <>“{f.draft_copy}” </> : null}
@@ -202,8 +202,8 @@ export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: s
                 key="s"
                 className={cn(
                   "font-mono",
-                  r.status === "present" && "text-emerald-600 dark:text-emerald-400",
-                  r.status === "partial" && "text-amber-600 dark:text-amber-400",
+                  r.status === "present" && "text-emerald-600",
+                  r.status === "partial" && "text-amber-600",
                   r.status === "missing" && "text-destructive"
                 )}
               >

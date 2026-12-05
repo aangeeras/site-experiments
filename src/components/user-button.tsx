@@ -26,8 +26,8 @@ export function UserButton({ email }: { email: string }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger className="flex w-full items-center gap-3 rounded-md px-2 py-2 text-left text-sm hover:bg-sidebar-accent/60 transition-colors">
-        <Avatar className="h-7 w-7 ring-1 ring-primary/30">
-          <AvatarFallback className="bg-primary/15 text-primary text-xs">
+        <Avatar className="h-7 w-7 ring-1 ring-border">
+          <AvatarFallback className="bg-muted text-foreground text-xs">
             {initials}
           </AvatarFallback>
         </Avatar>

@@ -55,7 +55,7 @@ function Section({ n, title, children, muted }: { n: number; title: string; chil
   return (
     <section className={cn("rounded-xl border border-border bg-card/50 p-5", muted && "opacity-60")}>
       <h2 className="mb-4 flex items-center gap-3 text-xl">
-        <span className="flex h-6 w-6 items-center justify-center rounded-full border border-primary/40 text-xs text-primary">{n}</span>
+        <span className="flex h-6 w-6 items-center justify-center rounded-full border border-border text-xs text-muted-foreground">{n}</span>
         {title}
       </h2>
       {children}
@@ -75,7 +75,7 @@ function Label({ tone, children }: { tone: "real" | "synthetic" | "projection" |
 
 function Verdict({ v }: { v: string }) {
   const tone =
-    v === "ship_b" ? "text-emerald-500" : v === "keep_a" ? "text-sky-500" : v === "inconclusive" ? "text-amber-500" : "text-muted-foreground";
+    v === "ship_b" ? "text-emerald-500" : v === "keep_a" ? "text-foreground" : v === "inconclusive" ? "text-amber-500" : "text-muted-foreground";
   return <span className={cn("font-mono text-sm font-semibold", tone)}>{v}</span>;
 }
 
@@ -97,7 +97,7 @@ function WorkflowProgress({ exp, revisions }: { exp: Any; revisions: Any[] }) {
   const stageStartedAt = exp.updated_at ? Date.parse(exp.updated_at) : null;
   if (exp.pending_step === "findings") {
     return (
-      <div className="rounded-xl border border-primary/30 bg-primary/5 p-4">
+      <div className="rounded-xl border border-border bg-muted/40 p-4">
         <StagedProgress
           stages={[
             { key: "write", label: "Writing the findings from the computed results", expectedMs: 30000 },
@@ -128,7 +128,7 @@ function WorkflowProgress({ exp, revisions }: { exp: Any; revisions: Any[] }) {
         : 2 + (Math.max(1, revisions.length) - 1) * 2;
   const lastFeedback = revisions[0]?.feedback as string | undefined;
   return (
-    <div className="rounded-xl border border-primary/30 bg-primary/5 p-4">
+    <div className="rounded-xl border border-border bg-muted/40 p-4">
       <StagedProgress
         stages={stages}
         current={current}
@@ -230,8 +230,8 @@ export function ExperimentView(props: {
               key={s.key}
               className={cn(
                 "rounded-full border px-2.5 py-1",
-                i < current && "border-primary/30 text-foreground/80",
-                i === current && "border-primary bg-primary/15 text-primary font-medium",
+                i < current && "border-border text-foreground/80",
+                i === current && "border-foreground/40 bg-muted text-foreground font-medium",
                 i > current && "border-border text-muted-foreground"
               )}
             >
@@ -246,7 +246,7 @@ export function ExperimentView(props: {
           </div>
         )}
         {exp.error && exp.status !== "failed" && working && (
-          <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+          <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-600">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> Retrying after a model hiccup: {exp.error}
           </div>
         )}
@@ -309,7 +309,7 @@ export function ExperimentView(props: {
                     key={icp.id}
                     className={cn(
                       "cursor-pointer rounded-lg border p-3 text-sm transition-colors",
-                      icpId === icp.id ? "border-primary bg-primary/10" : "border-border hover:bg-muted"
+                      icpId === icp.id ? "border-foreground/40 bg-muted" : "border-border hover:bg-muted"
                     )}
                   >
                     <input type="radio" name="icp" value={icp.id} className="sr-only" checked={icpId === icp.id} onChange={() => setIcpId(icp.id)} />
@@ -347,7 +347,7 @@ export function ExperimentView(props: {
                         setCtaId(c.id);
                         setAction(`Click "${c.text}"`);
                       }}
-                      className={cn("rounded-full border px-3 py-1 text-sm", ctaId === c.id ? "border-primary bg-primary/10" : "border-border hover:bg-muted")}
+                      className={cn("rounded-full border px-3 py-1 text-sm", ctaId === c.id ? "border-foreground/40 bg-muted" : "border-border hover:bg-muted")}
                     >
                       {c.text}
                     </button>
@@ -451,7 +451,7 @@ export function ExperimentView(props: {
                     title={`${imp.title}\n\n${imp.detail}\n\nExpected effect: ${imp.expected_effect}`}
                     className={cn(
                       "rounded-lg border px-3 py-2 text-sm leading-5",
-                      imp.id === a.chosen_gap.improvement_id ? "border-primary bg-primary/5" : "border-border"
+                      imp.id === a.chosen_gap.improvement_id ? "border-foreground/30 bg-muted/60" : "border-border"
                     )}
                   >
                     {/* Exactly 3 lines max: title row, detail, effect. Full text on hover. */}
@@ -460,7 +460,7 @@ export function ExperimentView(props: {
                         P{imp.priority} · {imp.title}
                       </span>
                       <span className="shrink-0 text-xs text-muted-foreground">{imp.area.replace(/_/g, " ")}</span>
-                      {imp.id === a.chosen_gap.improvement_id && <span className="ml-auto shrink-0 text-xs text-primary">tested here</span>}
+                      {imp.id === a.chosen_gap.improvement_id && <span className="ml-auto shrink-0 text-xs text-muted-foreground">tested here</span>}
                     </div>
                     <p className="line-clamp-2">
                       {imp.detail} <span className="text-muted-foreground">→ {imp.expected_effect}</span>
@@ -872,7 +872,7 @@ export function ExperimentView(props: {
                       key={arm}
                       type="button"
                       onClick={() => setRolloutArm(arm)}
-                      className={cn("rounded-full border px-3 py-1", rolloutArm === arm ? "border-primary bg-primary/10" : "border-border")}
+                      className={cn("rounded-full border px-3 py-1", rolloutArm === arm ? "border-foreground/40 bg-muted" : "border-border")}
                     >
                       {arm === "A" ? "A (keep baseline)" : "B (variant)"}
                     </button>
