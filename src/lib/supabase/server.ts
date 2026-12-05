@@ -1,12 +1,17 @@
 import { createServerClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
-import { isLocalMode } from "@/lib/local-mode";
+import { backend } from "@/lib/backend";
 
 export async function createServerSupabase(): Promise<SupabaseClient> {
-  if (isLocalMode()) {
+  const b = backend();
+  if (b === "local") {
     const { localClient } = await import("@/lib/local-db");
     return localClient() as unknown as SupabaseClient;
+  }
+  if (b === "d1") {
+    const { d1Client } = await import("@/lib/d1-db");
+    return d1Client() as unknown as SupabaseClient;
   }
   const cookieStore = await cookies();
   return createServerClient(

@@ -8,17 +8,31 @@
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
   "observability": { "enabled": true },
 
-  // Non-secret config. Secrets (GROQ_API_KEY, OPENROUTER_API_KEY, SUPABASE_SERVICE_ROLE_KEY,
-  // AI_GATEWAY_API_KEY, WORKFLOW_SECRET, WORKFLOW_API_TOKEN, EXA_API_KEY) are
-  // set with `wrangler secret put <NAME>`.
+  // Non-secret config. Secrets are set with `wrangler secret put <NAME>`:
+  //   APP_PASSWORD, SESSION_SECRET (sign-in), GROQ_API_KEY and/or OPENROUTER_API_KEY,
+  //   WORKFLOW_SECRET, WORKFLOW_API_TOKEN, AI_GATEWAY_API_KEY, EXA_API_KEY (optional).
   "vars": {
     "DEPLOY_TARGET": "cloudflare",
     "JEV_MODE": "live",
     "GROQ_MODEL": "openai/gpt-oss-120b",
     "OPENROUTER_MODEL": "google/gemma-4-31b-it:free"
     // "APP_URL": "https://site-experiments.<your-subdomain>.workers.dev",
-    // "NEXT_PUBLIC_SUPABASE_URL" / "NEXT_PUBLIC_SUPABASE_ANON_KEY" are inlined at build time from .env
+    // The database is D1 (below). To use Supabase instead, put NEXT_PUBLIC_SUPABASE_URL /
+    // NEXT_PUBLIC_SUPABASE_ANON_KEY in .env before building and set SUPABASE_SERVICE_ROLE_KEY.
   },
+
+  // Database: Cloudflare D1. Create it once with
+  //   npx wrangler d1 create site-experiments
+  // put the printed database_id here, then apply the schema with
+  //   npx wrangler d1 migrations apply site-experiments --remote
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "site-experiments",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
 
   // One message per workflow step. Consumer = queue() in worker/custom-worker.ts.
   "queues": {

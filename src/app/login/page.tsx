@@ -10,6 +10,9 @@ import { createBrowserSupabase } from "@/lib/supabase/browser";
 // is just a lookup key — no emails are ever sent. Create this user once
 // in Supabase dashboard → Authentication → Users → Add User (auto-confirm).
 const SHARED_EMAIL = "team@site-experiments.local";
+// Supabase keys are inlined at build time. Without them (the Cloudflare D1
+// deployment) sign-in is the shared APP_PASSWORD via /api/auth/login.
+const USES_SUPABASE_AUTH = !!process.env.NEXT_PUBLIC_SUPABASE_URL;
 
 export default function LoginPage() {
   const [password, setPassword] = useState("");
@@ -22,14 +25,26 @@ export default function LoginPage() {
     setBusy(true);
     setErr(null);
 
-    const supabase = createBrowserSupabase();
-    const { error } = await supabase.auth.signInWithPassword({
-      email: SHARED_EMAIL,
-      password,
-    });
+    let error: string | null = null;
+    if (USES_SUPABASE_AUTH) {
+      const supabase = createBrowserSupabase();
+      const res = await supabase.auth.signInWithPassword({
+        email: SHARED_EMAIL,
+        password,
+      });
+      error = res.error?.message ?? null;
+    } else {
+      // Cloudflare D1 deployment: shared password, signed session cookie.
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      if (!res.ok) error = ((await res.json().catch(() => null)) as { error?: string } | null)?.error ?? `HTTP ${res.status}`;
+    }
 
     if (error) {
-      setErr(error.message);
+      setErr(error);
       setBusy(false);
       return;
     }

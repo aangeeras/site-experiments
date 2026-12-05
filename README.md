@@ -11,7 +11,7 @@ A website improvement agent. You give it a page as a **link, screenshot, HTML fi
 
 Rollout needs a second approval.
 
-Built from [Leadiq-C](https://github.com/abxshai/Leadiq-C). It keeps that repo's Supabase auth, UI kit, Zod-validated LLM pattern and Exa tool, and replaces the lead-qualification domain. It deploys to **Railway or Cloudflare Workers** (see [DEPLOY.md](DEPLOY.md)).
+Built from [Leadiq-C](https://github.com/abxshai/Leadiq-C). It keeps that repo's Supabase auth, UI kit, Zod-validated LLM pattern and Exa tool, and replaces the lead-qualification domain. It deploys to **Railway** (with Supabase) or **Cloudflare Workers** (with Cloudflare D1 and a shared team password); see [DEPLOY.md](DEPLOY.md).
 
 ## The flow
 
