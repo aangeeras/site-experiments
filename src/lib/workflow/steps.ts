@@ -1,0 +1,311 @@
+import "server-only";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { createServiceSupabase } from "@/lib/supabase/service";
+import { contentHash } from "@/lib/hash";
+import { jsonCall } from "@/lib/llm";
+import { jevDecide } from "@/lib/jev";
+import { icpForPrompt, type Icp } from "./assess";
+import { extractBlocks, type Block } from "./blocks";
+import { decideClaimsSupported } from "./claims";
+import { generateVariant } from "./generate";
+import { applyChanges, type AppliedChange } from "./variant";
+import { functionalCheck } from "./functional";
+import { projectFromChecklist } from "./projection";
+import { runTeardown, rescoreChecks, type TeardownInput } from "./teardown/run";
+import { summarizeHtml } from "./teardown/pages";
+import { TeardownRequestSchema } from "./teardown/request";
+import { rollup } from "./teardown/rollup";
+import type { Teardown } from "./teardown/schemas";
+import { makeDecisionRule, type DecisionRule } from "./stats";
+import { FindingsSchema } from "./schemas";
+import { loadReport } from "./report";
+
+// The workflow as a set of short, idempotent steps. A driver (in-process on
+// Railway, Cloudflare Queue on Workers) calls advanceOnce(); each step does its
+// work, then sets the next pending_step. Approval is not a step: the workflow
+// stops at awaiting_approval and only a human action moves it on.
+
+export type StepName = "assess" | "generate" | "verify" | "findings";
+const LEASE_SECONDS = 600;
+const MAX_ATTEMPTS = 3;
+const MAX_AUTO_REVISIONS = 2;
+
+type Exp = {
+  id: string;
+  status: string;
+  icp_id: string;
+  intended_action: string;
+  primary_cta_id: string | null;
+  assessment: Teardown | null;
+  input_kind: string;
+  input_ref: string | null;
+  teardown_request: Record<string, unknown> | null;
+  decision_rule: DecisionRule | null;
+  current_revision_id: string | null;
+  attempts: number;
+};
+
+async function load(db: SupabaseClient, id: string) {
+  const { data: exp, error } = await db.from("experiments").select("*").eq("id", id).single();
+  if (error || !exp) throw new Error(`experiment ${id} not found`);
+  const { data: snap } = await db.from("page_snapshots").select("*").eq("experiment_id", id).single();
+  if (!snap) throw new Error("baseline snapshot missing");
+  const { data: icp } = exp.icp_id ? await db.from("icps").select("*").eq("id", exp.icp_id).single() : { data: null };
+  return { exp: exp as Exp, snap: snap as { html: string; blocks: Block[]; sha256: string; source_note: string }, icp: icp as Icp | null };
+}
+
+async function setNext(db: SupabaseClient, id: string, patch: Record<string, unknown>) {
+  const { error } = await db
+    .from("experiments")
+    .update({ ...patch, lease_until: null, attempts: 0, error: null, updated_at: new Date().toISOString() })
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+function teardownInput(exp: Exp, snap: { html: string; blocks: Block[]; source_note: string }, icp: Icp): TeardownInput {
+  const url = exp.input_kind === "url" ? exp.input_ref : null;
+  const cta = snap.blocks.find((b) => b.id === exp.primary_cta_id);
+  return {
+    targetUrl: url,
+    sourceNote: snap.source_note,
+    blocks: snap.blocks,
+    primaryCta: cta ? { id: cta.id, text: cta.text, href: cta.href } : null,
+    audience: icpForPrompt(icp),
+    goal: exp.intended_action,
+    request: TeardownRequestSchema.parse(exp.teardown_request ?? {}),
+    landingForms: summarizeHtml(snap.html, url ?? "landing page", "landing", "landing page HTML"),
+  };
+}
+
+const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>> = {
+  // The master-prompt teardown (Pass A, Pass B, scored checklist, synthesis).
+  async assess(db, id) {
+    const { exp, snap, icp } = await load(db, id);
+    if (!icp) throw new Error("No ICP chosen");
+    const teardown = await runTeardown(teardownInput(exp, snap, icp));
+    const cta = snap.blocks.find((b) => b.id === exp.primary_cta_id);
+    const decision_rule = makeDecisionRule({
+      metric: `Conversion rate: visitors who ${exp.intended_action.toLowerCase()} ÷ visitors exposed to the page`,
+      conversion_event: cta ? `click on [${cta.id}] "${cta.text}"` : exp.intended_action,
+    });
+    await setNext(db, id, { assessment: teardown, decision_rule, status: "generating", pending_step: "generate" });
+  },
+
+  async generate(db, id) {
+    const { exp, snap, icp } = await load(db, id);
+    if (!icp || !exp.assessment || !exp.decision_rule) throw new Error("Assessment missing");
+    // Feedback for a rewrite: the reviewer's "revision requested" note, or,
+    // for an automatic rewrite, what the claims check flagged.
+    let feedback: string | null = null;
+    let previous: AppliedChange[] | null = null;
+    let revNo = 1;
+    if (exp.current_revision_id) {
+      const { data: prev } = await db
+        .from("variant_revisions")
+        .select("rev_no, changes, claim_check")
+        .eq("id", exp.current_revision_id)
+        .single();
+      previous = (prev?.changes as AppliedChange[]) ?? null;
+      revNo = (prev?.rev_no ?? 0) + 1;
+      const { data: ap } = await db
+        .from("approvals")
+        .select("note, decision")
+        .eq("revision_id", exp.current_revision_id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (ap?.decision === "revision_requested") {
+        feedback = `Reviewer: ${ap.note}`;
+      } else if (prev?.claim_check?.final === "no") {
+        const cc = prev.claim_check as { rules: { hits: Array<{ token: string; kind: string }> }; llm: { unsupported: Array<{ block_id: string; text: string; why: string }> } };
+        const items = [
+          ...cc.llm.unsupported.map((u) => `[${u.block_id}] "${u.text}": ${u.why}`),
+          ...cc.rules.hits.filter((h) => h.kind !== "name").map((h) => `${h.kind}: ${h.token}`),
+        ];
+        feedback = `Automatic revision: the claims check rejected the previous variant. Remove or rephrase these without adding new claims:\n- ${items.join("\n- ")}`;
+      }
+    }
+    const { changes, summary, rejected } = await generateVariant({
+      blocks: snap.blocks,
+      icp,
+      intendedAction: exp.intended_action,
+      primaryCtaId: exp.primary_cta_id,
+      hypothesis: exp.assessment.hypothesis,
+      fix: exp.assessment.chosen_fix,
+      feedback,
+      previous,
+    });
+    const variantHtml = applyChanges(snap.html, changes);
+    const hash = await contentHash({ baselineSha: snap.sha256, changes, decisionRule: exp.decision_rule });
+    const { data: rev, error } = await db
+      .from("variant_revisions")
+      .insert({
+        experiment_id: id,
+        rev_no: revNo,
+        feedback,
+        changes,
+        variant_html: variantHtml,
+        content_hash: hash,
+        projection: { summary, rejected_edits: rejected },
+      })
+      .select("id")
+      .single();
+    if (error || !rev) throw new Error(`saving revision failed: ${error?.message}`);
+    await setNext(db, id, { current_revision_id: rev.id, status: "verifying", pending_step: "verify" });
+  },
+
+  async verify(db, id) {
+    const { exp, snap, icp } = await load(db, id);
+    if (!icp || !exp.assessment || !exp.current_revision_id) throw new Error("Nothing to verify");
+    const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
+    if (!rev) throw new Error("revision missing");
+    const changes = rev.changes as AppliedChange[];
+
+    // D1: claims preserved? (rules → LLM → Jev)
+    const baselineText = snap.blocks.map((b) => b.text).join("\n");
+    const d1 = await decideClaimsSupported(
+      baselineText,
+      changes.filter((c) => c.op !== "move_before").map((c) => ({ block_id: c.block_id, before: c.before, after: c.after ?? "" }))
+    );
+    await db.from("decision_audits").insert({
+      experiment_id: id,
+      revision_id: rev.id,
+      decision: "D1_claims_supported",
+      input: { changes: changes.length },
+      rules: d1.rules,
+      llm: d1.llm,
+      jev: d1.jev,
+      final: d1.final,
+    });
+
+    // Functional check of both arms.
+    const fc = await functionalCheck(db, {
+      experimentId: id,
+      baselineHtml: snap.html,
+      variantHtml: rev.variant_html,
+      primaryCtaId: exp.primary_cta_id,
+    });
+
+    // Projected improvement: re-score the copy checks (requirements 1-6) on
+    // the variant with the same master prompt; Form Design rows carry over.
+    const variantBlocks = extractBlocks(rev.variant_html).blocks;
+    const variantChecks = await rescoreChecks(
+      { ...teardownInput(exp, { ...snap, blocks: variantBlocks, html: rev.variant_html }, icp), landingForms: null },
+      exp.assessment.checks
+    );
+    const projection = projectFromChecklist(exp.assessment.rollup, rollup(variantChecks), exp.decision_rule?.baseline_rate ?? 0.05);
+
+    const { error } = await db
+      .from("variant_revisions")
+      .update({
+        claim_check: d1,
+        functional_check: fc,
+        projection: { ...(rev.projection ?? {}), ...projection, variant_checks: variantChecks },
+      })
+      .eq("id", rev.id);
+    if (error) throw new Error(error.message);
+
+    // Claims check said a hard "no": rewrite automatically (up to twice) with
+    // the judge's reasons before taking a human's time. A human still approves
+    // whatever comes out; "needs_human" goes straight to the reviewer.
+    const { data: autos } = await db
+      .from("variant_revisions")
+      .select("id, feedback")
+      .eq("experiment_id", id);
+    const autoCount = (autos ?? []).filter((r) => String(r.feedback ?? "").startsWith("Automatic revision")).length;
+    if (d1.final === "no" && autoCount < MAX_AUTO_REVISIONS) {
+      await setNext(db, id, { status: "generating", pending_step: "generate" });
+      return;
+    }
+    await setNext(db, id, { status: "awaiting_approval", pending_step: null });
+  },
+
+  async findings(db, id) {
+    const report = await loadReport(db, id);
+    const { data } = await jsonCall({
+      schema: FindingsSchema,
+      system:
+        "You write the findings section of an A/B test report. Use ONLY the numbers given; never compute or invent new ones. Keep three kinds of evidence strictly apart and name them: REAL (actual visitors), SIMULATED (labelled synthetic data, which demonstrates the analysis but is NOT evidence about the page), and PROJECTION (a model-based estimate, NOT evidence). Do not call an inconclusive result a win. Rollout still requires human approval.",
+      user: `Hypothesis: ${report.experiment.assessment?.hypothesis}
+Decision rule: ${JSON.stringify(report.experiment.decision_rule)}
+
+ANALYSES (computed by code):
+${JSON.stringify(
+  report.analyses.map((a) => ({
+    data: a.label,
+    A: `${a.analysis.A.conversions}/${a.analysis.A.exposures}`,
+    B: `${a.analysis.B.conversions}/${a.analysis.B.exposures}`,
+    diff: a.analysis.diff,
+    ci95: a.analysis.ci95,
+    p_b_better: a.analysis.p_b_better,
+    verdict: a.analysis.verdict,
+  })),
+  null,
+  1
+)}
+
+PROJECTION (estimate): ${JSON.stringify(report.projection ? { relative_lift: report.projection.relative_lift, rubric: [report.projection.baseline_weighted, report.projection.variant_weighted] } : null)}
+
+Fill in every field of this JSON object (all six keys are required; each value is plain text):
+{
+  "headline": "one sentence: what the REAL data says about the hypothesis",
+  "real_evidence": "2-3 sentences on REAL visitors only, with their numbers and verdict",
+  "simulated": "2-3 sentences on the SYNTHETIC scenarios, saying they demonstrate the analysis and are not evidence",
+  "projection": "1-2 sentences on the PROJECTION, saying it is a model estimate, not evidence",
+  "recommendation": "what to do next; rollout needs human approval",
+  "caveats": ["short caveat", "short caveat"]
+}`,
+      temperature: 0.2,
+    });
+    // D3 audit: does the narrative claim no more than the stats show?
+    const jev = await jevDecide(
+      {
+        name: "report_faithful",
+        instructions:
+          "Answer yes only if the REPORT TEXT makes no claim stronger than the COMPUTED RESULTS support: it must not call an 'inconclusive' or 'insufficient_data' verdict a win, must not present simulated or projected numbers as real evidence, and must not state numbers that differ from the computed results.",
+      },
+      `COMPUTED RESULTS:\n${JSON.stringify(report.analyses)}\nPROJECTION (estimate): ${JSON.stringify(report.projection?.relative_lift ?? null)}\n\nREPORT TEXT:\n${JSON.stringify(data)}`
+    );
+    const final = jev.error ? "needs_human" : jev.p_yes >= 0.8 ? "yes" : jev.p_yes <= 0.2 ? "no" : "needs_human";
+    await db.from("decision_audits").insert({
+      experiment_id: id,
+      revision_id: report.experiment.current_revision_id,
+      decision: "D3_report_faithful",
+      input: { analyses: report.analyses.length },
+      rules: null,
+      llm: data,
+      jev,
+      final,
+    });
+    await setNext(db, id, { findings: { ...data, audit: { final, jev } }, pending_step: null });
+  },
+};
+
+/** Claims and runs one pending step. Returns true if more work is pending. */
+export async function advanceOnce(id: string): Promise<boolean> {
+  const db = createServiceSupabase();
+  const { data: step, error } = await db.rpc("claim_step", { p_experiment_id: id, p_lease_seconds: LEASE_SECONDS });
+  if (error) throw new Error(`claim failed: ${error.message}`);
+  if (!step) return false;
+  try {
+    await STEPS[step as StepName](db, id);
+  } catch (e) {
+    const msg = (e instanceof Error ? e.message : String(e)).replace(/sk-[\w-]{10,}/g, "<key>");
+    const { data: exp } = await db.from("experiments").select("attempts").eq("id", id).single();
+    const giveUp = (exp?.attempts ?? MAX_ATTEMPTS) >= MAX_ATTEMPTS;
+    // Findings run after the test: if they fail, the experiment itself is
+    // still fine, so only record the error (the person can retry).
+    const fatal = step !== "findings";
+    await db
+      .from("experiments")
+      .update(
+        giveUp
+          ? { ...(fatal ? { status: "failed" } : {}), pending_step: null, lease_until: null, error: `${step}: ${msg}` }
+          : { lease_until: null, error: `${step} (attempt ${exp?.attempts}): ${msg}` }
+      )
+      .eq("id", id);
+    return !giveUp;
+  }
+  const { data: after } = await db.from("experiments").select("pending_step").eq("id", id).single();
+  return !!after?.pending_step;
+}

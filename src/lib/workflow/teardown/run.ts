@@ -1,0 +1,221 @@
+import "server-only";
+import { jsonCall } from "@/lib/llm";
+import type { Block } from "../blocks";
+import { MASTER_PROMPT } from "./master-prompt";
+import { CHECKLIST, checklistForPrompt } from "./checklist";
+import { requestForPrompt, type TeardownRequest } from "./request";
+import { inspectPage, pageForPrompt, type InspectedPage } from "./pages";
+import { mergeChecks, rollup } from "./rollup";
+import { PassASchema, PassBSchema, PassCSchema, SynthesisSchema, type CheckResult, type PassC, type Teardown } from "./schemas";
+
+// Runs the master-prompt teardown as separate calls (A, B, C in batches,
+// synthesis). Each call gets the full master prompt as its system prompt and
+// asks for ONE part as JSON; code merges the parts and computes all totals.
+
+export type TeardownInput = {
+  targetUrl: string | null;
+  sourceNote: string;
+  blocks: Block[];
+  primaryCta: { id: string; text: string; href?: string } | null;
+  audience: string; // chosen ICP, used when target_audience_override is empty
+  goal: string; // intended action, used when primary_conversion_goal is empty
+  request: TeardownRequest;
+  /** Forms on the landing page itself (from its HTML), if any. */
+  landingForms?: InspectedPage | null;
+};
+
+const CAPTURE_LIMITS = [
+  "The page was read from its server-rendered HTML (scripts removed); it was not rendered in a browser, so there is no screenshot and no separate mobile viewport. Visual-dominance judgements are based on element order, labels and repetition only.",
+  "Audio samples, videos and interactive widgets that load with JavaScript could not be played or tested.",
+];
+
+function pageContext(input: TeardownInput, pages: InspectedPage[]): string {
+  const sections = input.blocks.filter((b) => b.kind === "heading").map((b) => `${"  ".repeat(Math.max(0, (b.level ?? 2) - 1))}[${b.id}] ${b.text}`);
+  const ctas = input.blocks.filter((b) => b.kind === "cta").map((b) => `[${b.id}] "${b.text}"${b.href ? ` -> ${b.href}` : ""}`);
+  const all = input.blocks
+    .slice(0, 220)
+    .map((b) => `[${b.id}] ${b.kind}${b.level ? ` h${b.level}` : ""}: ${b.text}`)
+    .join("\n");
+  return `PAGE (loaded for you; you cannot browse): ${input.targetUrl ?? "(no URL)"}
+Source: ${input.sourceNote}
+Limits of what was observed:
+- ${CAPTURE_LIMITS.join("\n- ")}
+
+SECTIONS IN ORDER (headings):
+${sections.join("\n") || "(no headings found)"}
+
+CTAs (label -> destination):
+${ctas.join("\n") || "(none found)"}
+Primary conversion CTA chosen by the user: ${input.primaryCta ? `[${input.primaryCta.id}] "${input.primaryCta.text}"` : "(none)"}
+
+FULL PAGE CONTENT (block id, kind, text), top to bottom:
+${all}
+
+OTHER PAGES INSPECTED (not submitted):
+${pages.length ? pages.map(pageForPrompt).join("\n\n") : "(none)"}`;
+}
+
+const JSON_ONLY =
+  "For THIS call, ignore the full output format: return ONLY the JSON object described below, nothing else. Quote page copy exactly and briefly (under 15 words per quote). Keep each field to one or two short sentences.";
+
+async function call<T>(schema: import("zod").ZodType<T>, user: string, models: string[]): Promise<T> {
+  const { data, usage } = await jsonCall({ schema, system: MASTER_PROMPT, user, temperature: 0.1, maxTokens: 8000 });
+  models.push(usage.model);
+  return data as T;
+}
+
+export async function runTeardown(input: TeardownInput): Promise<Teardown> {
+  const models: string[] = [];
+  const request = requestForPrompt(input.targetUrl, input.request, input.audience, input.goal);
+
+  // Research step 3 + 5: follow the primary CTA one step; read extra pages.
+  const toInspect: Array<{ url: string; role: InspectedPage["role"] }> = [];
+  const resolve = (href?: string) => {
+    if (!href || href.startsWith("#") || /^(mailto|tel|javascript):/i.test(href)) return null;
+    try {
+      return new URL(href, input.targetUrl ?? undefined).toString();
+    } catch {
+      return null;
+    }
+  };
+  const ctaUrl = resolve(input.primaryCta?.href);
+  if (ctaUrl) toInspect.push({ url: ctaUrl, role: "post_cta" });
+  for (const u of input.request.additional_pages_in_scope) toInspect.push({ url: u, role: "additional" });
+  const pages = await Promise.all(toInspect.map((p) => inspectPage(p.url, p.role)));
+  // Form Design is only sent to the model if a form was actually observed;
+  // otherwise every row is N/A per the checklist.
+  if (input.landingForms?.forms.some((f) => f.fields.length > 0)) pages.unshift(input.landingForms);
+  const formSeen = pages.some((p) => p.ok && !p.behind_login && p.forms.some((f) => f.fields.length > 0));
+  const forced: Record<string, string> = {};
+  if (!formSeen) {
+    const post = pages.find((p) => p.role === "post_cta");
+    const loginUrl = post && /\/(login|signin|sign-in|auth)\b/i.test(post.url);
+    const why = !ctaUrl
+      ? "No form on the page, and the primary CTA has no destination to follow."
+      : post?.behind_login || loginUrl
+        ? `The primary CTA leads to a login page (${post?.url}${post && !post.ok ? `, ${post.status}` : ""}); the form behind it could not be reached.`
+        : post && !post.ok
+          ? `The post-CTA page (${post.url}) could not be loaded (${post.status}), so its form could not be inspected.`
+          : `No form found on the page or on the post-CTA page (${ctaUrl}) in its server HTML.`;
+    for (const c of CHECKLIST.filter((c) => c.requirement === 7)) forced[c.id] = why;
+  }
+  if (!input.request.traffic_source_and_ad_copy.trim()) forced["1.2"] = "No ad copy, keyword or traffic source was supplied.";
+
+  const ctx = pageContext(input, pages);
+  const head = `${request}\n\n${ctx}\n\n${JSON_ONLY}`;
+
+  // Passes A, B and the checklist batches are independent: run them together.
+  const passAP = call(
+    PassASchema,
+    `${head}
+
+Do Pass A (messaging flow). First write the buyer messaging data: from <messaging_data> if supplied (source "messaging_data"), otherwise a short hypothesis (source "hypothesis").
+Then one row per: UVP; Motivation x (desired outcomes, pain points, purchase prompts); Value x (unique benefits & advantages, delightful features, dealbreaker needs); Anxiety x (uncertainties, objections, perceived risks); CTA. That is 11 rows.
+JSON: {"buyer_hypothesis":{"source":"hypothesis","motivation":"...","value":"...","anxiety":"..."},"rows":[{"element":"Motivation","sub_type":"pain points","buyer_needs":"...","page_says":"\\"quote\\" or Not on page","gap":"..."}]}`,
+    models
+  );
+
+  const passBP = call(
+    PassBSchema,
+    `${head}
+
+Do Pass B (page architecture). Map the page's actual sections onto the 8 ideal slots: Navigation; Hero; Motivation-matching section; Value-demonstration section; Skepticism-addressing section; Climax section; Additional objections (FAQ); Final CTA repeated. One row per slot.
+JSON: {"sections_in_order":["..."],"rows":[{"slot":"Hero","status":"present|partial|missing","section":"which page section fills it","proof":"proof in this section, or none","issue":"..."}],"ordering_note":"one or two lines on ordering problems, or empty"}`,
+    models
+  );
+
+  const batches: string[][] = [
+    CHECKLIST.filter((c) => c.requirement <= 4).map((c) => c.id),
+    CHECKLIST.filter((c) => c.requirement === 5 || c.requirement === 6).map((c) => c.id),
+  ];
+  if (formSeen) batches.push(CHECKLIST.filter((c) => c.requirement === 7).map((c) => c.id));
+
+  const batchPs = batches.map((batch, i) => {
+    const ids = batch.filter((id) => !forced[id]);
+    if (!ids.length) return Promise.resolve({ checks: [] } as PassC);
+    const userAdded = i === batches.length - 1 && input.request.items_to_skip_or_add.trim()
+      ? `\nAlso apply <items_to_skip_or_add>: mark skipped checks N/A "Excluded by user."; add any user-added checks as extra rows with ids "U1", "U2"... and include "item", "pillar" (Motivation|Value|Anxiety|CTA) and "requirement" (1-7, or 8 for a new user-added requirement).`
+      : "";
+    return call(
+      PassCSchema,
+      `${head}
+
+Do Pass C (scored checklist) for ONLY these checks:
+${checklistForPrompt(ids)}
+${userAdded}
+Score each 0, 1, 2 or "N/A" (with na_reason). details = the evidence, quoting short exact page copy or describing what you looked for and where. solution = a specific fix with ready-to-use replacement copy where the fix is copy, or "—" for a 2.
+JSON: {"checks":[{"id":"${ids[0]}","score":1,"na_reason":"","details":"...","solution":"..."}]}`,
+      models
+    );
+  });
+  const [passA, passB, ...batchResults] = await Promise.all([passAP, passBP, ...batchPs]);
+  const results: PassC["checks"] = batchResults.flatMap((r) => r.checks);
+  const checks: CheckResult[] = mergeChecks(results, forced, { allowUserAdded: !!input.request.items_to_skip_or_add.trim() });
+  const totals = rollup(checks);
+
+  // Synthesis: sections 1, 2, 7, 8, 9 of the output format.
+  const weak = checks.filter((c) => c.score !== null && c.score < 2).map((c) => `${c.id} (${c.pillar}) score ${c.score}: ${c.details}`);
+  const synthesis = await call(
+    SynthesisSchema,
+    `${head}
+
+The passes are done. Computed totals (use these numbers exactly): overall ${totals.overall.earned}/${totals.overall.possible} (${totals.overall.pct}%); by pillar ${totals.by_pillar
+      .map((p) => `${p.pillar} ${p.earned}/${p.possible}`)
+      .join(", ")}; weakest pillar ${totals.weakest_pillar}.
+Messaging gaps (Pass A): ${passA.rows.map((r) => `${r.element}/${r.sub_type}: ${r.gap}`).join(" | ")}
+Architecture (Pass B): ${passB.rows.map((r) => `${r.slot}: ${r.status}${r.issue ? ` (${r.issue})` : ""}`).join(" | ")}
+Checks below 2: ${weak.join(" | ")}
+
+Now write: the Snapshot (3-5 sentences, include the overall score and weakest pillar); Assumptions & scope (pages reviewed, what could not be loaded or tested, whether buyer data is a hypothesis, assumptions for empty request fields); the Recommended messaging flow in the pet-door format with draft copy for this buyer; the Recommended page outline (one item per ideal slot: draft headline, 1-2 lines of content, proof to place, and whether existing content is reused); the Top 5 priority fixes ranked by impact relative to effort (problem in one line, the fix, draft copy, checks and pillar resolved); and a falsifiable hypothesis for testing fix #1 as an A/B variant of THIS page's copy and order: "If we <change> for <buyer>, then <the primary conversion> will increase because <evidence>".
+Draft copy must not invent product facts, numbers, customers or certifications that are not on the page; where a fix needs one, write a clearly marked placeholder like [customer name].
+JSON: {"snapshot":"...","assumptions":["..."],"messaging_flow":{"uvp":"...","motivation":["..."],"value":["..."],"anxiety":["..."],"cta":"..."},"outline":[{"slot":"Hero","headline":"...","content":"...","proof":"...","reuse":"..."}],"top_fixes":[{"rank":1,"problem":"...","fix":"...","draft_copy":"...","checks":["1.1"],"pillar":"Value"}],"hypothesis":"..."}`,
+    models
+  );
+  synthesis.top_fixes.sort((a, b) => a.rank - b.rank);
+
+  return {
+    version: 1,
+    target_url: input.targetUrl,
+    request: input.request as unknown as Record<string, unknown>,
+    pages_reviewed: [
+      { url: input.targetUrl ?? "(uploaded/pasted)", role: "landing page", note: input.sourceNote },
+      ...pages.map((p) => ({ url: p.url, role: p.role === "post_cta" ? "post-CTA page" : "additional page", note: p.ok ? `${p.status}${p.behind_login ? "; login wall" : ""}; ${p.forms.length} form(s)` : p.status })),
+    ],
+    capture_limits: CAPTURE_LIMITS,
+    pass_a: passA,
+    pass_b: passB,
+    checks,
+    rollup: totals,
+    synthesis,
+    hypothesis: synthesis.hypothesis,
+    chosen_fix: synthesis.top_fixes[0],
+    models: [...new Set(models)],
+  };
+}
+
+/** Re-scores the copy-dependent checks (requirements 1-6) for a variant;
+ *  Form Design rows are carried over (the variant doesn't change forms). */
+export async function rescoreChecks(input: TeardownInput, baseline: CheckResult[]): Promise<CheckResult[]> {
+  const models: string[] = [];
+  const request = requestForPrompt(input.targetUrl, input.request, input.audience, input.goal);
+  const head = `${request}\n\n${pageContext(input, [])}\n\n${JSON_ONLY}`;
+  const forced: Record<string, string> = {};
+  for (const c of baseline) if (c.score === null) forced[c.id] = c.na_reason;
+  const groups = [
+    CHECKLIST.filter((c) => c.requirement <= 4).map((c) => c.id),
+    CHECKLIST.filter((c) => c.requirement === 5 || c.requirement === 6).map((c) => c.id),
+  ];
+  const rescored = await Promise.all(groups.map((ids) => {
+    const todo = ids.filter((id) => !forced[id]);
+    if (!todo.length) return Promise.resolve({ checks: [] } as PassC);
+    return call(
+      PassCSchema,
+      `${head}\n\nScore ONLY these checks for this page (Pass C), same rules:\n${checklistForPrompt(todo)}\nJSON: {"checks":[{"id":"${todo[0]}","score":1,"na_reason":"","details":"...","solution":"—"}]}`,
+      models
+    );
+  }));
+  const results: PassC["checks"] = rescored.flatMap((r) => r.checks);
+  // carry Form Design + user-added rows over unchanged
+  for (const c of baseline) if ((c.requirement >= 7 || c.user_added) && c.score !== null) results.push({ id: c.id, score: c.score, na_reason: "", details: c.details, solution: c.solution });
+  return mergeChecks(results, forced, { allowUserAdded: baseline.some((c) => c.user_added) });
+}
