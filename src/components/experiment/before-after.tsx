@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, Monitor, Smartphone, X } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { SELECTABLE, SELECTED, cn } from "@/lib/utils";
 import { ChangeList, PagePanel, PlanNotes, opLabel } from "./variant-review";
 import { cleanCopy } from "@/lib/workflow/copy-clean";
 import { FlagList, PagePlan, RunButton } from "./rebuild-view";
@@ -61,7 +61,7 @@ function ScoreCard({
       type="button"
       onClick={onClick}
       disabled={!onClick}
-      className={cn("rounded-xl border p-3 text-left", active ? "border-2 border-emerald-600" : "border-border", onClick && "hover:bg-muted/40")}
+      className={cn("rounded-xl border p-3 text-left", onClick ? SELECTABLE : "bg-white shadow-sm", active ? SELECTED : "border-border")}
     >
       <div className="font-semibold">{title}</div>
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
@@ -141,9 +141,11 @@ export function BeforeAfter({ exp, rev, blocks }: { exp: Any; rev: Any; blocks: 
   const drops = p1 ? PILLARS.filter((k) => basePillars[k] != null && projPillars(p1)[k] != null && (projPillars(p1)[k] as number) < (basePillars[k] as number) - 2) : [];
 
   const hero = r ? heroOnPage(changes, blocks, r.hero) : null;
+  // What changes, outlined in both windows: in Before (red, dashed) the places the shown version changes.
   const hl = v1Changes.map((c) => c.added_id ?? c.block_id).join(",");
+  const hlShown = changes.map((c) => c.added_id ?? c.block_id).join(",");
   const at = (n: number | null) => (n ? `#xp-chg-${n}` : "");
-  const beforeSrc = `/api/experiments/${exp.id}/preview?arm=A&rev=${rev.id}&hl=${v2 ? "" : hl}${v2 ? "" : at(anchor)}`;
+  const beforeSrc = `/api/experiments/${exp.id}/preview?arm=A&rev=${rev.id}&hl=${hlShown}${at(anchor)}`;
   const afterSrc = v2 ? `/api/experiments/${exp.id}/preview?arm=C${at(anchor)}` : `/api/experiments/${exp.id}/preview?arm=B&rev=${rev.id}&hl=${hl}${at(anchor)}`;
 
   // Scroll together: what one page reports is sent to the other. A report that

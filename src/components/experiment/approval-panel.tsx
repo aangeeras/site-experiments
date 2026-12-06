@@ -4,7 +4,7 @@ import { useState } from "react";
 import { AlertTriangle, Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { cn } from "@/lib/utils";
+import { BRAND_BUTTON, cn } from "@/lib/utils";
 
 // Step 5: approving After v1 for the test. Claims the current page doesn't
 // back can be confirmed or removed one by one or all at once, but none has to
@@ -208,7 +208,7 @@ export function ApprovalPanel({
                 . Changing anything afterwards needs a fresh approval.
               </p>
             </div>
-            <Button size="lg" disabled={!!busy} onClick={() => onDecide("approve", note)}>
+            <Button size="lg" className={BRAND_BUTTON} disabled={!!busy} onClick={() => onDecide("approve", note)}>
               {busy === "approve" ? "Starting the test…" : "Approve the whole page"}
             </Button>
           </div>
