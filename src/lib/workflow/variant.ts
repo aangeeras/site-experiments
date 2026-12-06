@@ -51,8 +51,14 @@ export function validateChanges(
       rejected.push({ change: c, reason: "duplicate edit for block" });
       continue;
     }
-    if ((c.op === "rewrite" || c.op === "cta") && !c.after?.trim()) {
+    if ((c.op === "rewrite" || c.op === "cta" || c.op === "visual_note") && !c.after?.trim()) {
       rejected.push({ change: c, reason: "empty replacement text" });
+      continue;
+    }
+    // An edit that puts back the same text is not a change (unless it carries a pending claim).
+    const same = (x?: string) => (x ?? "").replace(/\s+/g, " ").trim().toLowerCase() === b.text.replace(/\s+/g, " ").trim().toLowerCase();
+    if ((c.op === "rewrite" || c.op === "cta") && same(c.after) && (!c.pending_after || same(c.pending_after))) {
+      rejected.push({ change: c, reason: "no change: same text as the current page" });
       continue;
     }
     if (c.op === "cta" && b.kind !== "cta") {
@@ -86,8 +92,8 @@ export function validateChanges(
       pending_after: pending && pending !== after && c.op !== "move_before" ? pending : undefined,
       pending_claim: pending && pending !== after ? c.pending_claim : undefined,
       use_pending: undefined,
-      before: c.op === "add_cta" ? "" : b.text,
-      kind: c.op === "add_cta" ? "cta" : b.kind,
+      before: c.op === "add_cta" || c.op === "visual_note" ? "" : b.text,
+      kind: c.op === "add_cta" ? "cta" : c.op === "visual_note" ? "paragraph" : b.kind,
       ...(href ? { href } : {}),
     });
   }
@@ -113,7 +119,7 @@ export function addedCtaIds(baselineHtml: string, changes: AppliedChange[]): Map
   });
   const out = new Map<number, string>();
   changes.forEach((c, i) => {
-    if (c.op === "add_cta") out.set(i, `b${++max}`);
+    if (c.op === "add_cta" || c.op === "visual_note") out.set(i, `b${++max}`);
   });
   return out;
 }
@@ -137,6 +143,22 @@ export function applyChanges(baselineHtml: string, changes: AppliedChange[]): st
       btn.removeAttr("id");
       btn.text(liveText(c));
       el.after(btn);
+      continue;
+    }
+    if (c.op === "visual_note") {
+      // A sample box where the section needs a different image. Reviewers see
+      // it in previews; live test pages remove it (renderArm with track).
+      const box = $("<div></div>");
+      box.attr("data-xp-id", added.get(i)!);
+      box.attr("data-xp-note", "1");
+      box.attr("data-xp-added", "1");
+      box.attr("data-xp-changed", "1");
+      box.attr(
+        "style",
+        "border:2px dashed #94a3b8;border-radius:12px;padding:28px 20px;margin:16px 0;background:#f8fafc;color:#475569;font:14px/1.5 system-ui,sans-serif;text-align:center"
+      );
+      box.text(`Sample image: ${c.after ?? ""}`);
+      el.after(box);
       continue;
     }
     if (c.op === "rewrite" || c.op === "cta") {

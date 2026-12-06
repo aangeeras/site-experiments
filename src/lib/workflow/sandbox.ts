@@ -14,7 +14,7 @@ export function renderArm(opts: {
   html: string;
   experimentId: string;
   primaryCtaId: string | null;
-  arm: Arm;
+  arm: Arm | "C";
   track: boolean;
   label?: string;
   nonce?: string;
@@ -24,6 +24,9 @@ export function renderArm(opts: {
   targets?: { platform?: string; sales?: string };
 }): string {
   const $ = cheerio.load(opts.html);
+  // Sample-image boxes are for reviewers only (labelled previews): the public
+  // sandbox page, tracked or rolled out, never shows them.
+  if (!opts.label) $("[data-xp-note]").remove();
   $("head").append(
     `<meta name="robots" content="noindex,nofollow"><meta name="xp-arm" content="${opts.arm}">`
   );
@@ -37,8 +40,8 @@ export function renderArm(opts: {
   if (!opts.track && opts.highlight?.length) {
     const sel = opts.highlight.map((id) => `[data-xp-id="${id}"]`).join(",");
     $("head").append(
-      // After (B): what changed, in green. Before (A): what will change, a light red dashed outline.
-      opts.arm === "B"
+      // New versions (B, C): what changed, in green. Before (A): what will change, a light red dashed outline.
+      opts.arm !== "A"
         ? `<style data-xp-highlight>${sel}{outline:3px solid #16a34a!important;outline-offset:4px;border-radius:4px;background-color:rgba(22,163,74,.12)!important;scroll-margin-top:160px}</style>`
         : `<style data-xp-highlight>${sel}{outline:2px dashed #dc2626!important;outline-offset:4px;border-radius:4px;scroll-margin-top:160px}</style>`
     );

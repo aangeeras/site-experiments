@@ -12,7 +12,7 @@ process.env.GROQ_API_KEY = "test";
 
 type Call = { system: string; user: string; maxTokens?: number; reasoningEffort?: string };
 const calls: Call[] = [];
-const behaviour = { rebuildFails: false };
+const behaviour = { rebuildFails: false, repairFails: false };
 
 vi.mock("@/lib/llm", () => ({
   jsonCall: vi.fn(async (opts: Call & { schema: { parse: (x: unknown) => unknown } }) => {
@@ -71,6 +71,20 @@ vi.mock("@/lib/llm", () => ({
         after_click: "The demo form should promise a call in the buyer's language.",
         open_flags: ["[NEEDS PROOF: latency figure]"],
       };
+    } else if (u.startsWith("task: ab_variant (repair)")) {
+      if (behaviour.repairFails) throw new Error("repair unavailable");
+      const ids = [...u.matchAll(/^\[(b\d+)\] (\w+):/gm)].map((m) => ({ block_id: m[1], op: m[2] }));
+      data = { repairs: ids.map((x) => ({ ...x, after: "Accuracy you can check on every regional call" })) };
+    } else if (u.startsWith("task: ab_variant (C preview)")) {
+      const page = u.slice(u.indexOf("PAGE BLOCKS"));
+      const heads = [...page.matchAll(/^\[(b\d+)\] heading/gm)].map((m) => m[1]);
+      data = {
+        changes: [
+          { block_id: heads[0], op: "rewrite", after: "Turn every property enquiry into a booked site visit", rationale: "IN-RE-04" },
+          { block_id: heads[1], op: "visual_note", after: "A site-visit booking on a calendar", rationale: "show the outcome" },
+        ],
+        summary: "Version C on the page.",
+      };
     } else if (u.startsWith("task: ab_variant") && u.includes("carry version B into this page")) {
       // The full rework: every section, an added sales button, a pending claim,
       // and one edit the claims check must reject (an invented figure).
@@ -85,6 +99,8 @@ vi.mock("@/lib/llm", () => ({
           { block_id: build, op: "cta", after: "Build your agent", rationale: "platform CTA" },
           { block_id: build, op: "add_cta", destination: "sales", after: "Talk to sales", rationale: "decision-makers want a conversation first" },
           { block_id: heads[1], op: "rewrite", after: "99.9% accuracy on every regional call", rationale: "proof" },
+          { block_id: heads[2], op: "rewrite", after: page.match(new RegExp(`^\\[${heads[2]}\\] heading h\\d: (.*)$`, "m"))![1], rationale: "no change" },
+          { block_id: heads[1], op: "visual_note", after: "Agent and lead talking in Hinglish, qualified fields ticked", rationale: "show the language claim" },
         ],
         summary: "Version B carried into every section.",
       };
@@ -333,17 +349,42 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     expect(pend.pending_claim).toBe("calls within 60 seconds");
     expect(rev.variant_html).toContain(pend.after);
     expect(rev.variant_html).not.toContain("under 60 seconds");
-    // The invented figure was dropped (B keeps the current text there); the rest survived.
-    expect(rev.projection.dropped_edits.map((d: { after: string }) => d.after)).toEqual(["99.9% accuracy on every regional call"]);
+    // The invented figure was repaired, not reverted: safe text live, the original pending approval.
+    const fixed = rev.changes.find((c: { pending_claim?: string }) => c.pending_claim === "99.9%");
+    expect(fixed).toMatchObject({ after: "Accuracy you can check on every regional call", pending_after: "99.9% accuracy on every regional call" });
+    expect(rev.variant_html).toContain("Accuracy you can check on every regional call");
     expect(rev.variant_html).not.toContain("99.9%");
-    expect(rev.changes).toHaveLength(4);
+    expect(rev.projection.dropped_edits).toBeUndefined();
+    // The edit that changed nothing is not shown as a change.
+    expect(rev.changes).toHaveLength(6);
+    expect(rev.changes.every((c: { op: string; after?: string; before: string; pending_after?: string }) => c.op !== "rewrite" || c.after !== c.before || c.pending_after)).toBe(true);
     expect(rev.claim_check.rules.pass).toBe(true);
+    // B differs from A.
+    const { data: snapRow } = await db.from("page_snapshots").select("html").eq("experiment_id", id).single();
+    expect(rev.variant_html).not.toBe(snapRow.html);
+    // A sample image box: in the reviewer preview, never on the live page.
+    const { renderArm } = await import("@/lib/workflow/sandbox");
+    expect(renderArm({ html: rev.variant_html, experimentId: id, primaryCtaId: null, arm: "B", track: false, label: "PREVIEW" })).toContain("Sample image: Agent and lead talking in Hinglish");
+    expect(renderArm({ html: rev.variant_html, experimentId: id, primaryCtaId: null, arm: "B", track: true, nonce: "n" })).not.toContain("Sample image");
+    expect(renderArm({ html: rev.variant_html, experimentId: id, primaryCtaId: null, arm: "B", track: false })).not.toContain("Sample image");
+
+    // Version C carried into the live page, previewed with its edits highlighted.
+    const c = (await db.from("experiments").select("assessment").eq("id", id).single()).data.assessment.rebuild_industry;
+    expect(c.page.changes.map((x: { op: string }) => x.op)).toEqual(["rewrite", "visual_note"]);
+    const preview = await import("@/app/api/experiments/[id]/preview/route");
+    const cRes = await preview.GET(new Request(`http://t/p?arm=C`), { params: Promise.resolve({ id }) });
+    const cHtml = await cRes.text();
+    expect(cHtml).toContain("Turn every property enquiry into a booked site visit");
+    expect(cHtml).toContain("version C");
+    expect(cHtml).toContain("Sample image: A site-visit booking on a calendar");
+    expect(cHtml).toContain("data-xp-highlight");
     expect(rev.functional_check.passed).toBe(true);
 
     // Every agent call shares one system prompt; the full-rework writer got version B.
     const { buildSystemPrompt } = await import("@/lib/workflow/prompt");
     for (const c of calls.filter((c) => c.user.startsWith("task: "))) expect(c.system).toBe(buildSystemPrompt(null));
-    expect(calls.find((c) => c.user.startsWith("task: ab_variant"))!.user).toContain("VERSION B (all industries)");
+    expect(calls.find((c) => c.user.startsWith("task: ab_variant\n"))!.user).toContain("VERSION B (all industries)");
+    expect(calls.find((c) => c.user.startsWith("task: ab_variant (C preview)"))!.user).toContain("VERSION C (one industry");
   }, 90_000);
 
   it("Confirm / Remove a pending claim re-renders and re-fingerprints B; the old approval no longer counts", async () => {
@@ -423,5 +464,21 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     expect(c.A.platform + c.A.sales).toBe(clear.analysis.A.conversions);
     expect(c.B.platform + c.B.sales).toBe(clear.analysis.B.conversions);
     expect(clear.engagement!.sections[0].A).toBe(clear.analysis.A.exposures); // everyone sees the first section
+  }, 90_000);
+
+  it("when no safe wording comes back, a claim stays pending with today's text live, and B is never reverted wholesale", async () => {
+    behaviour.repairFails = true;
+    const id = await newTwoVersionExperiment();
+    const exp = await runUntilIdle(id);
+    behaviour.repairFails = false;
+    expect(exp.status).toBe("awaiting_approval");
+    const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
+    expect(rev.rev_no).toBe(1); // no automatic rewrite
+    const fixed = rev.changes.find((c: { pending_claim?: string }) => c.pending_claim === "99.9%");
+    expect(fixed.after).toBe(fixed.before);
+    expect(fixed.pending_after).toBe("99.9% accuracy on every regional call");
+    expect(rev.variant_html).not.toContain("99.9%");
+    // The rest of the rework is still there.
+    expect(rev.variant_html).toContain("Call every lead while they still care, in their own language");
   }, 90_000);
 });
