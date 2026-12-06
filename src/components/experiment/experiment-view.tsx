@@ -12,6 +12,7 @@ import { StagedProgress } from "./progress";
 import { VocChoiceField, VocSummary, defaultVocChoice, vocChoiceReady, type VocChoice, type VocStatusProp } from "./voc-choice";
 import { TeardownView } from "./teardown-view";
 import { VariantReview } from "./variant-review";
+import { TestPlanPanel, TestRunPanel } from "./test-plan";
 import type { Report } from "@/lib/workflow/report";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -579,17 +580,12 @@ export function ExperimentView(props: {
               </div>
             </div>
             {exp.decision_rule && (
-              <div className="rounded-lg border border-border p-3 text-sm">
-                <h3 className="mb-1 text-lg">Pre-registered decision rule (locked by approval)</h3>
-                <p>
-                  <b>Metric:</b> {exp.decision_rule.metric}. <b>Conversion event:</b> {exp.decision_rule.conversion_event}.
-                </p>
-                <p>
-                  Ship B if P(B&gt;A) ≥ {exp.decision_rule.prob_threshold} and each arm has ≥ {exp.decision_rule.n_min_per_arm.toLocaleString()} visitors (sized for{" "}
-                  {pct(exp.decision_rule.baseline_rate)} baseline, +{pct(exp.decision_rule.mde_relative, 0)} relative MDE, {pct(exp.decision_rule.power, 0)} power). Keep A if P(A&gt;B) ≥{" "}
-                  {exp.decision_rule.prob_threshold}. Otherwise inconclusive. Prior Beta(1,1); 95% Newcombe CI reported.
-                </p>
-              </div>
+              <TestPlanPanel
+                key={JSON.stringify(exp.decision_rule)}
+                exp={exp}
+                editable={exp.status === "awaiting_approval"}
+                onSave={(plan) => act("plan", () => post(`/api/experiments/${exp.id}/plan`, plan))}
+              />
             )}
           </div>
         )}
@@ -677,36 +673,19 @@ export function ExperimentView(props: {
               </a>{" "}
               · each visitor gets a stable arm (cookie + hash), exposures are recorded on page load, conversions on the primary CTA click.
             </p>
-            {realRow && (
-              <div className="flex flex-wrap items-center gap-3">
-                <Label tone="real">real</Label>
-                A: {realRow.analysis.A.conversions}/{realRow.analysis.A.exposures} · B: {realRow.analysis.B.conversions}/{realRow.analysis.B.exposures}
-              </div>
-            )}
-            <div className="flex flex-wrap gap-2">
-              <Button
-                variant="outline"
-                disabled={!!busy}
-                onClick={() => act("sim-clear", () => post(`/api/experiments/${exp.id}/simulate`, { scenario: "clear" }))}
-              >
-                {busy === "sim-clear" ? "Simulating…" : "Add synthetic scenario: clear"}
-              </Button>
-              <Button
-                variant="outline"
-                disabled={!!busy}
-                onClick={() => act("sim-inc", () => post(`/api/experiments/${exp.id}/simulate`, { scenario: "inconclusive" }))}
-              >
-                {busy === "sim-inc" ? "Simulating…" : "Add synthetic scenario: inconclusive"}
-              </Button>
-              {exp.status === "active" && (
+            <TestRunPanel
+              exp={exp}
+              realRow={realRow ?? null}
+              busy={busy}
+              onSimulate={(scenario) => act(scenario === "clear" ? "sim-clear" : "sim-inc", () => post(`/api/experiments/${exp.id}/simulate`, { scenario }))}
+            />
+            {exp.status === "active" && (
+              <div className="flex justify-end">
                 <Button disabled={!!busy} onClick={() => act("stop", () => post(`/api/experiments/${exp.id}/decision`, { action: "stop" }))}>
                   Stop test
                 </Button>
-              )}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Synthetic rows are stored with source=synthetic and a scenario name, analysed separately, and never counted as real evidence.
-            </p>
+              </div>
+            )}
           </div>
         )}
       </Section>

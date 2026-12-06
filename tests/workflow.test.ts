@@ -10,7 +10,7 @@ import { rollup, mergeChecks } from "@/lib/workflow/teardown/rollup";
 import { CHECKLIST } from "@/lib/workflow/teardown/checklist";
 import { scoreOutcome } from "@/lib/workflow/eval-score";
 import { renderArm } from "@/lib/workflow/sandbox";
-import { simulateScenario, SCENARIOS } from "@/lib/workflow/simulate";
+import { simulateScenario, scenarioFor, SCENARIO_NAMES } from "@/lib/workflow/simulate";
 import { analyze, makeDecisionRule } from "@/lib/workflow/stats";
 
 describe("assignment", () => {
@@ -175,20 +175,35 @@ describe("synthetic scenarios", () => {
   const count = (rows: Array<Record<string, unknown>>, arm: string, type: string) =>
     rows.filter((r) => r.arm === arm && r.type === type).length;
 
-  for (const name of Object.keys(SCENARIOS) as Array<keyof typeof SCENARIOS>) {
-    it(`"${name}" produces its expected verdict for any experiment id, all rows labelled synthetic`, async () => {
-      for (let i = 0; i < 25; i++) {
-        const db = fakeDb();
-        await simulateScenario(db as never, crypto.randomUUID(), name);
-        const ev = db.tables.events;
-        expect(ev.every((r) => r.source === "synthetic" && r.scenario === name)).toBe(true);
-        const A = { exposures: count(ev, "A", "exposure"), conversions: count(ev, "A", "conversion") };
-        const B = { exposures: count(ev, "B", "exposure"), conversions: count(ev, "B", "conversion") };
-        const verdict = analyze(A, B, makeDecisionRule({ metric: "m", conversion_event: "e" })).verdict;
-        expect(verdict).toBe(SCENARIOS[name].expect);
-      }
-    });
+  // The demos are generated from the experiment's test plan, so check them
+  // under the default plan and a few others.
+  const plans = [
+    {},
+    { planned_visitors: 4000 },
+    { baseline_rate: 0.05, planned_visitors: 7560 },
+    { baseline_rate: 0.01, planned_visitors: 2000 },
+    { baseline_rate: 0.03, planned_visitors: 20000 },
+  ];
+  for (const plan of plans) {
+    for (const name of SCENARIO_NAMES) {
+      it(`"${name}" produces its expected verdict under plan ${JSON.stringify(plan)}, all rows labelled synthetic`, async () => {
+        const rule = makeDecisionRule({ metric: "m", conversion_event: "e", plan });
+        const s = scenarioFor(name, rule);
+        expect(s.label).toMatch(/^SIMULATED: /);
+        expect(s.visitors).toBe(rule.n_min_per_arm * 2);
+        for (let i = 0; i < 10; i++) {
+          const db = fakeDb();
+          await simulateScenario(db as never, crypto.randomUUID(), name, rule);
+          const ev = db.tables.events;
+          expect(ev.every((r) => r.source === "synthetic" && r.scenario === name)).toBe(true);
+          const A = { exposures: count(ev, "A", "exposure"), conversions: count(ev, "A", "conversion") };
+          const B = { exposures: count(ev, "B", "exposure"), conversions: count(ev, "B", "conversion") };
+          expect(analyze(A, B, rule).verdict).toBe(s.expect);
+        }
+      });
+    }
   }
+
 });
 
 describe("improvement length caps", () => {

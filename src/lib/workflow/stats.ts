@@ -12,7 +12,20 @@ export type DecisionRule = {
   alpha: number; // two-sided, e.g. 0.05
   n_min_per_arm: number; // derived from the above
   prior: "beta(1,1)";
+  /** The test plan it was sized from (rules made before plans existed have none). */
+  plan?: TestPlan;
 };
+
+/**
+ * The test plan, set before approval: how many visitors the test collects
+ * before its verdict (decided once, at the end), from the expected traffic and
+ * an assumed baseline click rate. Defaults are realistic for a B2B use-case
+ * page without internal analytics: ~2,000 visitors a month (the topic's
+ * ~2,300 monthly buyer searches) and ~2% clicking the CTA (a comparable B2B
+ * page's dataset-CTA click rate).
+ */
+export type TestPlan = { monthly_visitors: number; planned_visitors: number; baseline_rate: number };
+export const DEFAULT_PLAN: TestPlan = { monthly_visitors: 2000, planned_visitors: 2000, baseline_rate: 0.02 };
 
 // ---------- special functions ----------
 function logGamma(x: number): number {
@@ -123,24 +136,91 @@ export function sampleSizePerArm(baseline: number, mdeRelative: number, alpha = 
 export function makeDecisionRule(opts: {
   metric: string;
   conversion_event: string;
-  baseline_rate?: number;
-  mde_relative?: number;
+  plan?: Partial<TestPlan>;
 }): DecisionRule {
-  const baseline_rate = opts.baseline_rate ?? 0.05;
-  const mde_relative = opts.mde_relative ?? 0.3;
+  const plan: TestPlan = { ...DEFAULT_PLAN, ...(opts.plan ?? {}) };
+  const n = Math.ceil(plan.planned_visitors / 2);
   const alpha = 0.05;
   const power = 0.8;
   return {
     metric: opts.metric,
     conversion_event: opts.conversion_event,
     prob_threshold: 0.95,
-    baseline_rate,
-    mde_relative,
+    baseline_rate: plan.baseline_rate,
+    // The smallest lift this many visitors catches 8 times in 10.
+    mde_relative: detectableLift(plan.baseline_rate, n, alpha, power),
     power,
     alpha,
-    n_min_per_arm: sampleSizePerArm(baseline_rate, mde_relative, alpha, power),
+    n_min_per_arm: n,
     prior: "beta(1,1)",
+    plan,
   };
+}
+
+/** Smallest relative lift that `nPerArm` visitors per arm detect with the given power. */
+export function detectableLift(baseline: number, nPerArm: number, alpha = 0.05, power = 0.8): number {
+  let lo = 0.001;
+  let hi = 20;
+  if (sampleSizePerArm(baseline, hi, alpha, power) > nPerArm) return hi;
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    if (sampleSizePerArm(baseline, mid, alpha, power) > nPerArm) lo = mid;
+    else hi = mid;
+  }
+  return Math.ceil(hi * 1000) / 1000; // round up: never overstate what the test can catch
+}
+
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Conversions among n visitors at rate p: exact for small counts, normal approximation otherwise. */
+function drawBinomial(n: number, p: number, rand: () => number): number {
+  const v = n * p * (1 - p);
+  if (v < 9) {
+    let k = 0;
+    for (let i = 0; i < n; i++) if (rand() < p) k++;
+    return k;
+  }
+  const z = Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(2 * Math.PI * rand());
+  return Math.min(n, Math.max(0, Math.round(n * p + z * Math.sqrt(v))));
+}
+
+export type SimulatedOutcomes = { runs: number; ship_b: number; keep_a: number; inconclusive: number };
+
+/**
+ * Runs the planned test `runs` times on simulated visitors whose true click
+ * rates are baseline (A) and baseline × (1 + lift) (B), applying the real
+ * decision rule to each. Returns how often each verdict comes up. Seeded, so
+ * the same inputs always give the same answer.
+ */
+export function simulateOutcomes(rule: DecisionRule, lift: number, runs = 1000, seed = 1): SimulatedOutcomes {
+  const rand = mulberry32(seed);
+  const n = rule.n_min_per_arm;
+  const out: SimulatedOutcomes = { runs, ship_b: 0, keep_a: 0, inconclusive: 0 };
+  const pB = Math.min(1, rule.baseline_rate * (1 + lift));
+  for (let i = 0; i < runs; i++) {
+    const A = { exposures: n, conversions: drawBinomial(n, rule.baseline_rate, rand) };
+    const B = { exposures: n, conversions: drawBinomial(n, pB, rand) };
+    const v = analyze(A, B, rule).verdict;
+    if (v === "ship_b") out.ship_b++;
+    else if (v === "keep_a") out.keep_a++;
+    else out.inconclusive++;
+  }
+  return out;
+}
+
+/** About how many weeks of real traffic the planned test needs. */
+export function weeksToRun(rule: DecisionRule): number | null {
+  if (!rule.plan?.monthly_visitors) return null;
+  return Math.round(((rule.n_min_per_arm * 2) / rule.plan.monthly_visitors) * 4.345 * 10) / 10;
 }
 
 export type Verdict = "ship_b" | "keep_a" | "inconclusive" | "insufficient_data";
