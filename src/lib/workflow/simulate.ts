@@ -7,7 +7,7 @@ import { detectableLift, type DecisionRule } from "./stats";
 // a scenario always produces the same data. Never mixed with real traffic.
 // Sized from the experiment's test plan (see scenarioFor).
 
-export const SCENARIO_NAMES = ["clear", "inconclusive"] as const;
+export const SCENARIO_NAMES = ["clear", "inconclusive", "estimate"] as const;
 export type ScenarioName = (typeof SCENARIO_NAMES)[number];
 
 export type Scenario = {
@@ -16,36 +16,47 @@ export type Scenario = {
   true_rate: { A: number; B: number };
   lift: number;
   seed: number;
-  expect: "ship_b" | "inconclusive";
+  expect: "ship_b" | "inconclusive" | "unknown";
 };
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 /**
- * The two demo datasets, generated from the experiment's own test plan (its
- * planned visitors and baseline click rate) rather than fixed numbers:
+ * The labelled synthetic runs, generated from the experiment's own test plan
+ * (its planned visitors and baseline click rate) rather than fixed numbers:
  *  - clear: B's true lift is large enough that this many visitors catch it
  *    almost always (95% power), so the planned test shows a clear win;
  *  - inconclusive: B's true lift is a quarter of what this many visitors can
- *    detect, so the planned test can't tell A and B apart.
+ *    detect, so the planned test can't tell A and B apart;
+ *  - estimate: B's true lift is the checklist estimate (step "What we expect"):
+ *    what the planned test would most likely say if that estimate is right.
  */
-export function scenarioFor(name: ScenarioName, rule: DecisionRule): Scenario {
+export function scenarioFor(name: ScenarioName, rule: DecisionRule, estimateLift?: number): Scenario {
   const n = rule.n_min_per_arm;
   const lift =
-    name === "clear" ? detectableLift(rule.baseline_rate, n, rule.alpha, 0.95) : Math.max(0.01, detectableLift(rule.baseline_rate, n, rule.alpha, 0.8) / 4);
+    name === "clear"
+      ? detectableLift(rule.baseline_rate, n, rule.alpha, 0.95)
+      : name === "inconclusive"
+        ? Math.max(0.01, detectableLift(rule.baseline_rate, n, rule.alpha, 0.8) / 4)
+        : (estimateLift ?? 0);
   const visitors = n * 2;
   const A = rule.baseline_rate;
-  const B = Math.min(1, A * (1 + lift));
+  const B = Math.max(0, Math.min(1, A * (1 + lift)));
+  const sign = lift >= 0 ? "+" : "";
   return {
     label:
       name === "clear"
         ? `SIMULATED: clear win (B truly +${pct(lift)}, ${visitors.toLocaleString("en-US")} visitors)`
-        : `SIMULATED: inconclusive (B truly +${pct(lift)}, ${visitors.toLocaleString("en-US")} visitors)`,
+        : name === "inconclusive"
+          ? `SIMULATED: inconclusive (B truly +${pct(lift)}, ${visitors.toLocaleString("en-US")} visitors)`
+          : estimateLift === undefined
+            ? "SIMULATED: if our estimate is right"
+            : `SIMULATED: if our estimate is right (B ${sign}${pct(lift)}, ${visitors.toLocaleString("en-US")} visitors)`,
     visitors,
     true_rate: { A, B },
     lift,
-    seed: name === "clear" ? 1 : 2,
-    expect: name === "clear" ? "ship_b" : "inconclusive",
+    seed: name === "clear" ? 1 : name === "inconclusive" ? 2 : (Date.now() % 2147483647) + 3,
+    expect: name === "clear" ? "ship_b" : name === "inconclusive" ? "inconclusive" : "unknown",
   };
 }
 
@@ -60,42 +71,61 @@ function mulberry32(seed: number) {
   };
 }
 
-export async function simulateScenario(db: SupabaseClient, experimentId: string, name: ScenarioName, rule: DecisionRule) {
-  const s = scenarioFor(name, rule);
+/**
+ * One run, in visitor order: a = saw Before, didn't click; A = saw Before,
+ * clicked; b / B the same for After v1. The screen plays it back.
+ */
+export type SimTrace = string;
+
+export async function simulateScenario(db: SupabaseClient, experimentId: string, name: ScenarioName, rule: DecisionRule, opts: { estimateLift?: number } = {}) {
+  const s = scenarioFor(name, rule, opts.estimateLift);
   // Re-running a scenario replaces its rows (idempotent).
   await db.from("events").delete().eq("experiment_id", experimentId).eq("source", "synthetic").eq("scenario", name);
   await db.from("assignments").delete().eq("experiment_id", experimentId).eq("source", "synthetic").eq("scenario", name);
   if (rule.conversion_targets) await db.from("engagement").delete().eq("experiment_id", experimentId).eq("source", "synthetic").eq("scenario", name);
 
-  // Visitors are split by the real assignment function. Conversions are then
-  // allocated so each arm's observed rate equals its target rate (rounded),
-  // to a seeded-random subset of that arm's visitors. Pure Bernoulli draws
-  // made the outcome depend on the experiment id, so a scenario labelled
-  // "inconclusive" could come out as a win; this way it always demonstrates
-  // the outcome it is labelled with.
+  // Visitors are split by the real assignment function, and keep coming until
+  // each version has had the planned number (the decision rule's minimum), as
+  // a real test would run.
+  //  - The examples (clear, inconclusive) then give each version exactly its
+  //    set click rate, on a seeded-random subset of its visitors, so each one
+  //    always demonstrates the outcome it is labelled with.
+  //  - The estimate run rolls each visitor's click by chance at that version's
+  //    rate (a new seed every run), so it shows what the test would most likely
+  //    say, and changes a little each time, like real traffic.
   const rand = mulberry32(s.seed);
+  const n = rule.n_min_per_arm;
   const assignments: Array<Record<string, unknown>> = [];
   const events: Array<Record<string, unknown>> = [];
   const engagement: Array<Record<string, unknown>> = [];
   const byArm: Record<"A" | "B", string[]> = { A: [], B: [] };
-  for (let i = 0; i < s.visitors; i++) {
+  const order: Array<{ visitor_id: string; arm: "A" | "B" }> = [];
+  for (let i = 0; byArm.A.length < n || byArm.B.length < n; i++) {
     const visitor_id = `syn-${name}-${i}`;
     const arm = armFor(experimentId, visitor_id);
     byArm[arm].push(visitor_id);
+    order.push({ visitor_id, arm });
     assignments.push({ experiment_id: experimentId, visitor_id, arm, source: "synthetic", scenario: name });
     events.push({ experiment_id: experimentId, visitor_id, arm, type: "exposure", source: "synthetic", scenario: name });
   }
+  const clicked = new Set<string>();
   for (const arm of ["A", "B"] as const) {
     const ids = [...byArm[arm]];
-    for (let i = ids.length - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      [ids[i], ids[j]] = [ids[j], ids[i]];
+    let converters: string[];
+    if (name === "estimate") {
+      converters = ids.filter(() => rand() < s.true_rate[arm]);
+    } else {
+      for (let i = ids.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+      }
+      converters = ids.slice(0, Math.round(ids.length * s.true_rate[arm]));
     }
-    const k = Math.round(ids.length * s.true_rate[arm]);
-    for (const visitor_id of ids.slice(0, k)) {
+    for (const visitor_id of converters) {
+      clicked.add(visitor_id);
       events.push({ experiment_id: experimentId, visitor_id, arm, type: "conversion", source: "synthetic", scenario: name });
     }
-    if (rule.conversion_targets) engagement.push(...syntheticEngagement(experimentId, name, arm, ids, new Set(ids.slice(0, k)), rand, s.expect));
+    if (rule.conversion_targets) engagement.push(...syntheticEngagement(experimentId, name, arm, ids, new Set(converters), rand, s.expect));
   }
   for (const [table, rows] of [["assignments", assignments], ["events", events], ["engagement", engagement]] as const) {
     for (let i = 0; i < rows.length; i += 1000) {
@@ -103,7 +133,8 @@ export async function simulateScenario(db: SupabaseClient, experimentId: string,
       if (error) throw new Error(`${table} insert failed: ${error.message}`);
     }
   }
-  return { scenario: name, label: s.label, visitors: s.visitors, true_rate: s.true_rate, expect: s.expect };
+  const trace: SimTrace = order.map((v) => (v.arm === "A" ? (clicked.has(v.visitor_id) ? "A" : "a") : clicked.has(v.visitor_id) ? "B" : "b")).join("");
+  return { scenario: name, label: s.label, visitors: order.length, true_rate: s.true_rate, lift: s.lift, expect: s.expect, trace };
 }
 
 const SIM_SECTIONS = 8;

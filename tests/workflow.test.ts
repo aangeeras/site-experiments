@@ -185,7 +185,7 @@ describe("synthetic scenarios", () => {
     { baseline_rate: 0.03, planned_visitors: 20000 },
   ];
   for (const plan of plans) {
-    for (const name of SCENARIO_NAMES) {
+    for (const name of SCENARIO_NAMES.filter((n) => n !== "estimate")) {
       it(`"${name}" produces its expected verdict under plan ${JSON.stringify(plan)}, all rows labelled synthetic`, async () => {
         const rule = makeDecisionRule({ metric: "m", conversion_event: "e", plan });
         const s = scenarioFor(name, rule);
@@ -198,11 +198,33 @@ describe("synthetic scenarios", () => {
           expect(ev.every((r) => r.source === "synthetic" && r.scenario === name)).toBe(true);
           const A = { exposures: count(ev, "A", "exposure"), conversions: count(ev, "A", "conversion") };
           const B = { exposures: count(ev, "B", "exposure"), conversions: count(ev, "B", "conversion") };
+          // Each page gets the planned number of visitors, as the decision rule needs.
+          expect(Math.min(A.exposures, B.exposures)).toBe(rule.n_min_per_arm);
           expect(analyze(A, B, rule).verdict).toBe(s.expect);
         }
       });
     }
   }
+
+  it('"if our estimate is right" rolls clicks by chance at the estimated rates, and returns the run in visitor order', async () => {
+    const rule = makeDecisionRule({ metric: "m", conversion_event: "e" });
+    expect(scenarioFor("estimate", rule).label).toBe("SIMULATED: if our estimate is right");
+    const db = fakeDb();
+    const r = await simulateScenario(db as never, crypto.randomUUID(), "estimate", rule, { estimateLift: 0.5 });
+    expect(r.label).toMatch(/^SIMULATED: if our estimate is right \(B \+50%/);
+    expect(r.true_rate.B).toBeCloseTo(rule.baseline_rate * 1.5, 6);
+    const ev = db.tables.events;
+    expect(ev.every((x) => x.source === "synthetic" && x.scenario === "estimate")).toBe(true);
+    // The trace is the same run: one letter per visitor (a/A Before, b/B After v1; capital = clicked).
+    expect(r.trace).toMatch(/^[aAbB]+$/);
+    expect(r.trace.length).toBe(count(ev, "A", "exposure") + count(ev, "B", "exposure"));
+    expect([...r.trace].filter((c) => c === "A").length).toBe(count(ev, "A", "conversion"));
+    expect([...r.trace].filter((c) => c === "B").length).toBe(count(ev, "B", "conversion"));
+    // Rolled by chance: two runs differ.
+    const db2 = fakeDb();
+    const r2 = await simulateScenario(db2 as never, crypto.randomUUID(), "estimate", rule, { estimateLift: 0.5 });
+    expect(r2.trace === r.trace && count(db2.tables.events, "B", "conversion") === count(ev, "B", "conversion")).toBe(false);
+  });
 
 });
 
