@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { BRAND_BUTTON, CARD, SELECTABLE, SELECTED, cn } from "@/lib/utils";
 import { StatusBadge } from "./status-badge";
+import { Gateway } from "@/components/gateway";
 import { StagedProgress } from "./progress";
 import { VocChoiceField, VocSummary, defaultVocChoice, vocChoiceReady, type VocChoice, type VocStatusProp } from "./voc-choice";
 import { TeardownView } from "./teardown-view";
@@ -95,7 +96,9 @@ function Section({ n, title, children, muted, id, attention }: { n: number; titl
   return (
     <section id={id} className={cn("scroll-mt-4 rounded-2xl border border-border p-5", CARD, muted && "opacity-60", attention && "border-2 border-amber-500/70 bg-none bg-amber-500/5")}>
       <h2 className="mb-4 flex items-center gap-3 text-xl">
-        <span className="flex h-6 w-6 items-center justify-center rounded-full border border-[#d2dff9] bg-[#e8effc] text-xs text-[#4250d5]">{n}</span>
+        <Gateway size={28} className="text-xs font-semibold text-[#252a6b]">
+          {n}
+        </Gateway>
         {title}
       </h2>
       {children}

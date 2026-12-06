@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { AlertTriangle, ExternalLink, MessageSquareQuote, Paperclip, X } from "lucide-react";
 import { SELECTABLE, SELECTED, cn } from "@/lib/utils";
 import { Textarea } from "@/components/ui/textarea";
+import { Gateway } from "@/components/gateway";
 import type { ResearchSummary } from "@/lib/workflow/research";
 
 // The first thing in the questions step: the voice-of-customer research the
@@ -104,9 +105,11 @@ export function VocChoiceField({
         {option("none", "No voice of customer", "Write from the page alone.")}
       </div>
       {connected && summary ? (
-        <div className="flex items-start gap-3 rounded-xl border border-[#d2dff9] bg-gradient-to-b from-white to-[#e8effc]/50 p-3 text-sm">
-          <MessageSquareQuote className="mt-0.5 h-4 w-4 shrink-0" />
-          <div className="min-w-0 flex-1">
+        <div className="relative flex items-start gap-3 overflow-hidden rounded-xl border border-[#d2dff9] bg-gradient-to-b from-white to-[#e8effc]/50 p-3 text-sm">
+          {/* A faint half-gateway in the corner (Sarvam's brand motif). */}
+          <Gateway size={150} className="pointer-events-none absolute -bottom-[70px] -right-4 opacity-60" />
+          <MessageSquareQuote className="relative mt-0.5 h-4 w-4 shrink-0" />
+          <div className="relative min-w-0 flex-1">
             <p>
               <b>The built-in research</b>: a voice-of-customer study by Angiras, who built this tool (deep web research into Indian buyers of AI voice agents,{" "}
               {summary.date}). What it covers:
