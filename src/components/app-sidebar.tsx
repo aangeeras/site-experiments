@@ -2,14 +2,13 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FlaskConical, Plus, ClipboardCheck } from "lucide-react";
+import { FlaskConical, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { UserButton } from "@/components/user-button";
 
 const nav = [
   { href: "/experiments/new", label: "New experiment", icon: Plus, exact: true },
   { href: "/experiments", label: "Experiments", icon: FlaskConical, exact: false },
-  { href: "/evals", label: "Decision evals", icon: ClipboardCheck, exact: false },
 ];
 
 export function AppSidebar({ email, model }: { email: string; model: string }) {
