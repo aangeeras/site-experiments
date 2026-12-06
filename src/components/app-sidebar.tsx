@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FlaskConical, Plus } from "lucide-react";
+import { FileText, FlaskConical, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { UserButton } from "@/components/user-button";
 
@@ -44,6 +44,20 @@ export function AppSidebar({ email, model }: { email: string; model: string }) {
             </Link>
           );
         })}
+
+        {/* The submission note: a static page in public/note.html. */}
+        <a
+          href="/note.html"
+          className="mt-4 flex gap-3 rounded-md border border-sidebar-border px-3 py-2 text-sm text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
+        >
+          <FileText className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            <span className="block">Build notes</span>
+            <span className="block text-[11px] leading-snug text-muted-foreground">
+              Architecture, Jev, limitations, real vs. simulated
+            </span>
+          </span>
+        </a>
       </nav>
 
       <div className="border-t border-sidebar-border p-3 space-y-3">
