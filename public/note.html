@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Build notes: architecture, Jev, limitations, real vs. simulated</title>
+<style>
+:root{--ink:#1d1d24;--mute:#5a5a66;--line:#e1dff0;--brand:#4b3a9a;--llm:#efeafd;--llmb:#8a76d6;--hum:#fff4e0;--humb:#e0a63a;--inf:#e8f4ef;--infb:#4f9a7c;--panel:#fafaff}
+*{box-sizing:border-box;min-width:0}
+body{font:15.5px/1.6 -apple-system,"Segoe UI",Inter,sans-serif;color:var(--ink);max-width:960px;margin:36px auto;padding:0 24px;background:#fff}
+h1{font-size:28px;line-height:1.15;border-top:5px solid var(--brand);padding-top:18px;margin-bottom:6px}
+h2{color:var(--brand);margin-top:44px;font-size:21px}
+h3{font-size:16.5px;margin:26px 0 6px}
+p.lede{color:var(--mute);margin-top:0}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{background:#f3f1fb}
+code{background:#f3f1fb;padding:1px 5px;border-radius:4px;font-size:13px}
+.note{font-size:13px;color:var(--mute)}
+.tag{display:inline-block;font-size:11.5px;font-weight:600;padding:1px 7px;border-radius:10px;margin-left:4px}
+.t-real{background:#e3f3ea;color:#25704b}.t-syn{background:#fdecd6;color:#8a5413}.t-proj{background:#ece9fb;color:#4b3a9a}
+
+/* Agent architecture diagram */
+.arch{display:grid;grid-template-columns:1.05fr 1.2fr 1fr;gap:14px;margin:18px 0 6px}
+.col{border-radius:10px;padding:12px;border:1.5px solid}
+.col h4{margin:0 0 8px;font-size:13px;text-transform:none;letter-spacing:0}
+.c-know{background:var(--llm);border-color:var(--llmb)}
+.c-run{background:var(--panel);border-color:#c9c3e6}
+.c-infra{background:var(--inf);border-color:var(--infb)}
+.box{background:#fff;border:1px solid var(--line);border-radius:7px;padding:6px 9px;margin:6px 0;font-size:13px;line-height:1.4}
+.box b{display:block;font-size:13px}
+.box small{color:var(--mute)}
+.box.hum{background:var(--hum);border-color:var(--humb)}
+.down{text-align:center;color:#999;font-size:12px;line-height:1}
+.strip{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12.5px;margin:10px 0 0}
+.strip span{background:#fff;border:1px solid var(--line);border-radius:14px;padding:3px 9px}
+.strip span.h{background:var(--hum);border-color:var(--humb)}
+.strip i{color:#999;font-style:normal}
+
+/* Page story */
+.story{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}
+.beat{border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--panel);font-size:13.5px}
+.beat b{display:block;color:var(--brand);font-size:14px}
+.beat em{display:block;font-style:normal;color:var(--mute);font-size:12.5px;margin-top:4px}
+
+.arc{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;align-items:end;margin:16px 0 10px;height:230px}
+.st{border:1.5px solid #c9c3e6;background:var(--panel);border-radius:8px;padding:8px;font-size:12.5px;line-height:1.35}
+.st b{display:block;font-size:13.5px;color:var(--brand)}.st small{color:var(--mute)}
+.s1{margin-bottom:0}.s2{margin-bottom:40px}.s3{margin-bottom:80px}.s4{margin-bottom:120px}.s5{margin-bottom:60px}.s6{margin-bottom:0}
+.peak{background:var(--hum);border-color:var(--humb)}.peak b{color:#8a5413}
+@media(max-width:760px){.arc{grid-template-columns:1fr;height:auto}.st{margin-bottom:0!important}}
+.mva{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:14px 0 4px}
+.job{border-radius:10px;padding:4px 14px 10px;border:1.5px solid;font-size:13.5px}
+.job h4{margin:10px 0 8px;font-size:17px}.job h4 span{display:block;font-size:12.5px;font-weight:500;color:var(--mute)}
+.job p{margin:8px 0;line-height:1.45}.job p b{display:block}.job em{display:block;color:var(--mute);font-size:12.5px}
+.j-m{background:#fdeeee;border-color:#d9817a}.j-v{background:#eaf5ef;border-color:#5fa883}.j-a{background:#ebf1fb;border-color:#6c93cf}
+@media(max-width:760px){.mva{grid-template-columns:1fr}}
+.qa{border:1px solid var(--line);border-radius:9px;padding:4px 16px 8px;margin:12px 0;background:var(--panel)}
+.qa h4{margin:10px 0 4px;font-size:15px}.qa ul{margin:4px 0 8px}.qa p{margin:6px 0}.went{border-top:1px dashed var(--line);padding-top:6px}
+@media(max-width:760px){.arch,.story{grid-template-columns:1fr}}
+</style></head><body>
+<p style="margin:0 0 8px;font-size:13px"><a href="/experiments" style="color:var(--brand);text-decoration:none">&larr; Back to the app</a></p>
+
+<h1>Website improvement agent for sarvam.ai</h1>
+<p class="lede">Submission note: agent architecture, the method behind it, Jev, what's real vs. simulated, and assumptions.</p>
+
+<p>A deployed agent that reviews a Sarvam page the way a product marketer would. It tears the page down against buyer research, rebuilds the copy, checks that every claim is still supported, waits for a person to approve, then runs a sandbox A/B test and reports what the data does and doesn't show.</p>
+
+<!-- ============================================================ -->
+<h2>1. Agent architecture</h2>
+
+<div class="arch">
+  <div class="col c-know">
+    <h4>What the agent knows<br><span class="note">One system prompt (~35 KB), assembled from files</span></h4>
+    <div class="box"><b>Role and core method</b><small>Senior B2B conversion copywriter. Motivation → Value → Anxiety, the ideal page structure, how to choose CTAs</small></div>
+    <div class="box"><b>Voice-of-customer research</b><small>119 buyer quotes, 63 Indian companies, 7 verticals</small></div>
+    <div class="box"><b>UVP positioning study</b><small>13 features vs. 16 competitors, scored pains, 8 headline candidates</small></div>
+    <div class="box"><b>UVP method + editing method</b><small>How to write and score a headline; how to edit each section</small></div>
+    <div class="box"><b>30-check scorecard</b><small>7 conversion requirements, each check tied to a pillar</small></div>
+    <div class="box"><b>Guardrails</b><small>Claim tiers (supported / pending / forbidden), only the page's two real destinations, no internal analytics implied, nothing live without approval</small></div>
+  </div>
+
+  <div class="col c-run">
+    <h4>How it works<br><span class="note">Same system prompt, one focused task per call</span></h4>
+    <div class="box"><b>Inputs</b><small>Page (link, screenshot, HTML or text) + an industry and buyer group for After v2 + an optional "anything else the agent should know" note. The main button is found automatically.</small></div>
+    <div class="down">↓</div>
+    <div class="box"><b>Teardown calls</b><small>Messaging gaps · page structure · scorecard (in batches) · synthesis</small></div>
+    <div class="down">↓</div>
+    <div class="box"><b>Rebuild calls</b><small>A page plan (keep, rewrite, repurpose or cut each section; add the missing ones), then After v1 (all industries) and After v2 (one industry, one buyer group)</small></div>
+    <div class="down">↓</div>
+    <div class="box"><b>Writing calls</b><small>The new copy written onto the real page: section rewrites, new sections, removed sections, button changes</small></div>
+    <div class="down">↓</div>
+    <div class="box"><b>Code checks every reply</b><small>JSON validated against a schema, retried once on error. Code adds up scores, applies edits, runs the claim rules and computes the stats; the model never does arithmetic or writes HTML.</small></div>
+    <div class="down">↓</div>
+    <div class="box hum"><b>Human approval → simulated A/B test → report → winner approval</b></div>
+  </div>
+
+  <div class="col c-infra">
+    <h4>Where it runs</h4>
+    <div class="box"><b>OpenRouter</b><small>One key for all models. Text: gpt-oss-120b on Groq/Cerebras for speed. Screenshots: Gemma 4 (vision). Automatic fallback models.</small></div>
+    <div class="box"><b>Vercel AI Gateway</b><small>Calls Jev, the yes/no decision model that double-checks the claims decision</small></div>
+    <div class="box"><b>GitHub → Cloudflare</b><small>Code lives in GitHub; Cloudflare builds and deploys each push. Keys are stored as Cloudflare secrets.</small></div>
+    <div class="box"><b>Cloudflare Workers</b><small>Hosts the app (Next.js)</small></div>
+    <div class="box"><b>Cloudflare D1</b><small>Database: runs, page snapshots, versions, approvals, visitors, events, decision log</small></div>
+    <div class="box"><b>Cloudflare Queues + Cron</b><small>Each step runs as its own job; a sweeper restarts any that stall</small></div>
+  </div>
+</div>
+<div class="strip"><b>The run, end to end:</b>
+  <span>Page in</span><i>→</i><span class="h">Pick industry + buyer group</span><i>→</i><span>Teardown</span><i>→</i><span>Rebuild</span><i>→</i><span>Claims check</span><i>→</i><span class="h">Approve</span><i>→</i><span>Simulated A/B test</span><i>→</i><span>Report</span><i>→</i><span class="h">Approve winner</span>
+</div>
+
+<h3>Why a standalone app, not a Claude artifact</h3>
+<p>This is a V1, built in 48 hours. A Claude artifact with a small custom MCP server for Jev could have covered a demo of this flow. I built a standalone app because a few parts of the brief work better with a server of its own, and because it gives a foundation to grow the agent on (see section 6):</p>
+<ul>
+<li><b>A test page anyone can visit.</b> The A/B test runs at a public URL with a cookie per visitor, so real traffic can be sent to it without anyone signing in to Claude.</li>
+<li><b>Choice of model and cost.</b> OpenRouter lets the agent run an open-weight model on fast providers, with automatic fallbacks, for a few cents per run.</li>
+<li><b>Jev called directly.</b> There's no official Jev MCP server, so an artifact would need one built and hosted anyway. The app calls Jev's API through the Vercel AI Gateway.</li>
+<li><b>Steps that run in the background.</b> Each step is its own job, so a run keeps going if the tab is closed, and a step that fails is retried.</li>
+<li><b>Approval checked on the server.</b> A version can only go live if a person's approval matches its exact content, and any revision needs a fresh approval.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2>2. The method: my messaging process, taught to an agent</h2>
+
+<p>The agent follows the process I've used in my messaging reworks over the last 5–6 years as a product marketing manager, refined across those projects. Each step is written down so the agent works the way I would, instead of being asked to "analyse this page".</p>
+
+<h3>The framework: Motivation, Value, Anxiety</h3>
+<p>Every message on the page does one of three jobs. The agent sorts what the page says, and what buyers say in the research, into these:</p>
+<div class="mva">
+  <div class="job j-m">
+    <h4>Motivation<span>Why they're here</span></h4>
+    <p><b>Desired outcome</b>What the buyer wants to achieve. <em>24 quotes in the research</em></p>
+    <p><b>Pain point / problem</b>What's going wrong today. <em>9 quotes in the research</em></p>
+    <p><b>Purchase prompt</b>The trigger that makes them look for a solution now. <em>9 quotes in the research</em></p>
+  </div>
+  <div class="job j-v">
+    <h4>Value<span>Why this product</span></h4>
+    <p><b>Unique benefit / advantage</b>What this product gives that alternatives don't. <em>19 quotes in the research</em></p>
+    <p><b>Delightful feature</b>A feature buyers are glad to find. <em>6 quotes in the research</em></p>
+    <p><b>Dealbreaker need</b>A must-have; without it they won't buy. <em>29 quotes in the research</em></p>
+  </div>
+  <div class="job j-a">
+    <h4>Anxiety<span>What stops them acting</span></h4>
+    <p><b>Uncertainty</b>Something they don't know yet. <em>7 quotes in the research</em></p>
+    <p><b>Objection</b>A reason they push back. <em>6 quotes in the research</em></p>
+    <p><b>Perceived risk</b>What they fear could go wrong. <em>10 quotes in the research</em></p>
+  </div>
+</div>
+<p class="note">Counts are quotes in the voice-of-customer research tagged with each type (119 in total).</p>
+<p>A page converts when it covers all three for its buyer, then asks for the action. For this page I assumed visitors are at a <b>lower awareness level</b>, new to AI calling agents, so the rebuilt page explains the problem a little more before introducing the product.</p>
+
+<h3>Step 1: Diagnose (the teardown)</h3>
+<p>Before rewriting anything, the agent answers three questions about the current page:</p>
+<table>
+<tr><th style="width:30%">Question</th><th>What the agent does</th></tr>
+<tr><td><b>What does the page say vs. what the buyer needs?</b></td><td>Quotes the page for each part (UVP, Motivation, Value, Anxiety, CTA) and compares it with the research. The main finding is the gap: needs the page never addresses, and claims that answer questions nobody is asking.</td></tr>
+<tr><td><b>Is the page built in the right order?</b></td><td>Maps each section onto the ideal structure and marks it present, partial or missing, for example features before the pain is established, or a security section with no CTA after it.</td></tr>
+<tr><td><b>How well is each element done?</b></td><td>Scores 30 checks across 7 conversion requirements (orient, motivation, unique value, credibility, objections, offer, form) on a 0/1/2 scale. The scores add up into a total for each pillar. The model scores; code does the maths.</td></tr>
+</table>
+<p>The three answers have to agree. A pillar that scores low should also show up as a gap and a weak section. A final call turns them into the top fixes and one testable hypothesis.</p>
+
+<h3>Step 2: Rebuild</h3>
+<p>The rebuild starts from the current page rather than a blank one. The agent first plans every existing section:</p>
+<ul>
+<li><b>Keep:</b> it already does its job well.</li>
+<li><b>Rewrite:</b> it's in the right place but doesn't speak to this buyer.</li>
+<li><b>Repurpose:</b> useful material doing the wrong job, for example a feature list turned into the buyer's pains.</li>
+<li><b>Cut:</b> it does none of the three jobs.</li>
+</ul>
+<p>Then it adds only what the story is missing, usually motivation, a climax with the offer, and an FAQ. After that, it writes:</p>
+<ol>
+<li><b>Choose who the hero speaks to and the 2–3 messages that matter most.</b> This comes from how often and how strongly the research raises each need, not from what sounds good.</li>
+<li><b>Use the buyers' own words</b> from the research as raw material.</li>
+<li><b>Talk to the reader:</b> "You're losing leads overnight", not "Our customers struggled with…".</li>
+<li><b>Back every claim a skeptic would question</b> with the strongest proof available, used once, where it fits best.</li>
+<li><b>Edit every section</b> for clarity and the reader's mindset, and cut anything that isn't doing work.</li>
+<li><b>Read the page as the buyer:</b> Is it obviously for me? Is my biggest fear answered before I'm asked to act? Would a competitor's name fit in the hero unchanged? If so, rewrite.</li>
+</ol>
+<p>It produces two versions:</p>
+<ul>
+<li><b>After v1, all industries:</b> written at the level of business outcomes, so the whole buying committee can follow it. Even a technical reader gets value and results rather than technical detail. It leads with what's unique and is the version that goes into the A/B test.</li>
+<li><b>After v2, one industry and one buyer group:</b> one of 7 industries, written for either <em>executive buyers</em> (approve the purchase and own the outcome) or <em>champions</em> (evaluate it, run it day to day and argue for it internally). Job titles come from the research. It's previewed as a proposal, not tested.</li>
+</ul>
+
+<h3>The UVP: the unique reason to buy</h3>
+<p>A UVP is the most desirable, unique reason to choose this product. It sits where three things overlap: <b>what customers want</b>, <b>what the product does</b>, and <b>what's unique about it</b>. It has to answer "What's in it for me?" and "Why you over the alternatives?"</p>
+<p>For this assignment, the angles come from external research only: public buyer quotes and competitor pages. They're a starting point to test, not a final answer. With access to internal inputs like sales call notes, win/loss reviews and customer interviews, there would be more angles to find and test, and that's the work I'd spend real time on with ownership of a product or product suite.</p>
+<p>The method has seven steps. I did the first five in the positioning study, and the agent does the last two.</p>
+<table>
+<tr><th style="width:36%">Step</th><th>What was found</th></tr>
+<tr><td>1–2. List the key features, and pinpoint the unique ones</td><td>13 Sarvam features, each checked against 16 competitor pages (ElevenLabs, Vapi, Retell, Haptik, Smallest.ai, Ringg and others). Result: <b>1 unique</b> (end-to-end price from ₹3/min, models included), <b>3 differentiated</b> (Sarvam's own speech models in 11 Indian languages, national scale, sub-500 ms latency), <b>9 table stakes</b>.</td></tr>
+<tr><td>3–4. List the customer pains for each feature, and define the desired outcome for each pain</td><td>Drawn from the voice-of-customer quotes, with the quote and need code kept as evidence.</td></tr>
+<tr><td>5. Score pains and outcomes by severity and frequency</td><td>Out of 10 per feature, from how strongly and how often buyers raise it.</td></tr>
+<tr><td>6. Edit the top-scored pains and outcomes into UVPs <em>(agent)</em></td><td>Picks the strongest pain on a unique or differentiated feature, and shapes the headline for the visitor's awareness level and for whether it's about achieving a desire or removing a pain.</td></tr>
+<tr><td>7. Score the UVPs and go with the best one <em>(agent)</em></td><td>Out of 50 on specificity, uniqueness, desire, clarity and succinctness: the same scale used for the study's 8 candidates (top: 41/50).</td></tr>
+</table>
+<p>A pain buyers feel strongly but that any competitor could also claim doesn't make a UVP. It belongs lower on the page. Strong claims that aren't on the live page yet (₹3/min, &lt;500 ms) are flagged for the team to confirm, never published unconfirmed.</p>
+
+<h3>The research it draws on</h3>
+<table>
+<tr><th>Source</th><th>What's in it</th><th>Its job</th></tr>
+<tr><td><b>Voice-of-customer research</b><br><a target="_blank" rel="noopener" href="https://docs.google.com/spreadsheets/d/1Z32Wrc6_j-qobBdUkzmvVp57WklRter6kjKA4KcDMsY/edit">Google Sheet</a> · in the app at <code>/research</code></td><td>Built by message mining: first-hand quotes from buyers and operators of voice agents and AI lead qualification, collected into one spreadsheet, each tagged by job (Motivation, Value, Anxiety) and message type, then ranked. 119 quotes from 63 Indian companies across 7 verticals, giving 12 needs that cut across verticals.</td><td>Decides <b>what the page must address</b>, in the buyer's words</td></tr>
+<tr><td><b>Feature positioning and UVP study</b><br><a target="_blank" rel="noopener" href="https://drive.google.com/drive/folders/1oJHyqz8QSjvjS3bBN987Rpacc2KS8a47?usp=sharing">Spreadsheet (Google Drive)</a> · in the app at <code>/research</code></td><td>13 features, 16 competitor pages, a claim-by-competitor matrix, scored pains and 8 scored headline candidates</td><td>Decides <b>what the page leads with</b></td></tr>
+</table>
+
+<h3>Guardrails</h3>
+<ul>
+<li><b>Claims, three tiers:</b> <em>supported</em> (on the page, use freely, never strengthen, keep every "up to"); <em>pending</em> (plausible but unconfirmed: flagged and shipped only in a safe version); <em>forbidden</em> (invented numbers, customers, testimonials; research participants presented as Sarvam customers).</li>
+<li><b>Buyer wishes are not product facts.</b> A competitor or a buyer saying something is never evidence that Sarvam does it.</li>
+<li><b>CTAs</b> lead only to the page's two real destinations: <em>Build an agent</em> and <em>Talk to sales</em>.</li>
+<li><b>The agent proposes, code applies.</b> The agent describes its changes (rewrite this section, add one here, remove that one), and code makes them on the real page. Changes that fail the claim rules are dropped, and that part of the page keeps its current text.</li>
+</ul>
+
+<h2>3. Where Jev is used</h2>
+<p><b>What Jev is:</b> a decision model. You give it a yes/no question and the evidence, and it returns how sure it is that the answer is yes, from 0 to 1.</p>
+<p><b>How I decided where to use it:</b> the flow makes several yes/no decisions, and I didn't hand all of them to a model. For each one I asked three questions:</p>
+<ul>
+<li><b>Can a simple rule answer it?</b> Then code decides. It's faster, cheaper and always the same.</li>
+<li><b>Does someone need to be accountable for it?</b> Then a person decides.</li>
+<li><b>Does it need judgement, where a wrong "yes" would cause harm?</b> Then a model decides, and Jev double-checks it.</li>
+</ul>
+
+<h3>The decisions in the flow</h3>
+<table>
+<tr><th style="width:42%">Decision</th><th>Who decides</th></tr>
+<tr><td><b>Does the new copy only make claims the current page supports?</b></td><td>Rules, then the model, then <b>Jev</b> (details below)</td></tr>
+<tr><td>Does each version load and record visits and clicks correctly?</td><td>Code</td></tr>
+<tr><td>Is After v1 better than the current page?</td><td>Code, using a rule fixed before the test starts</td></tr>
+<tr><td>Can the test go live? Is After v1 the winner?</td><td>A person</td></tr>
+</table>
+
+<h3>Why the claims decision is the one that needs Jev</h3>
+<p>This is where an AI rewrite can go wrong without anyone noticing, and where a wrong "yes" would mean publishing a claim Sarvam can't stand behind. So it gets three layers:</p>
+<ol>
+<li><b>Rules</b> catch what can be checked mechanically: a new number, certification, ranking or customer name, or a dropped "up to".</li>
+<li><b>The model</b> judges what rules can't, for example whether a rewrite quietly promises more than the original.</li>
+<li><b>Jev</b> double-checks the model's answer. The change goes through only if all three say yes and Jev is at least 80% sure. If they disagree, or Jev is unsure or unreachable, the change is flagged for a person on the approval screen.</li>
+</ol>
+<p>Every decision is saved with what each layer said.</p>
+
+<h3>How the claims decision is tested</h3>
+<p>The decision is checked against 7 example edits where the right answer is already known:</p>
+<ul>
+<li><b>3 should pass:</b> a plain rewording, a sharper button label, and a reframe for a different audience</li>
+<li><b>4 should be blocked:</b> an invented customer count, an upgraded certification, an added "#1" ranking, and the <b>failure case</b>, where "up to 3x" quietly becomes "3x". A model tends to let this through, and the rules catch it.</li>
+</ul>
+<p>Each result shows what every layer said and is marked correct, safely sent to a person, wrongly blocked, or <b>wrongly approved</b> (the outcome that matters most). It runs with <code>npm run eval:jev</code>. Without a Jev key it runs as a clearly labelled mock.</p>
+<p><b>Still to verify:</b> whether the 80% threshold suits marketing copy. It's a starting point, and 7 cases show the logic works, not how accurate it is at scale.</p>
+<p class="note">Also built: Jev checking that a findings write-up doesn't overstate the results. The current flow ends with a report built directly from the numbers, with no model writing it, so that check isn't needed there.</p>
+
+<h2>4. What's real vs. simulated</h2>
+<table>
+<tr><th>Part</th><th>Status</th></tr>
+<tr><td>Deployed app, database, job queue, sign-in, approvals</td><td><span class="tag t-real">Real</span></td></tr>
+<tr><td>Teardown, page plan, rebuild, writing, claims judge, Jev</td><td><span class="tag t-real">Real</span> live model calls at runtime</td></tr>
+<tr><td>Visitor assignment and logging of views and clicks</td><td><span class="tag t-real">Real</span> mechanism. Real traffic only arrives if visitors are sent to the test URL.</td></tr>
+<tr><td>Test results: "if our estimate is right", clear win, too close to call</td><td><span class="tag t-syn">Synthetic</span> visitors run through the real assignment code, stored and reported separately, labelled everywhere</td></tr>
+<tr><td>Expected lift</td><td><span class="tag t-proj">Estimate</span> from re-scoring the new page; not evidence</td></tr>
+<tr><td>Statistics (conversion rates, 95% intervals, chance B beats A)</td><td><span class="tag t-real">Real</span> code, tested against published values</td></tr>
+</table>
+
+<h2>5. Assumptions and limitations</h2>
+<p>With a 48-hour window, I chose to make clear, documented assumptions rather than wait on a round of clarifying questions. These are the questions I'd normally ask before a messaging rework, and the assumption I made for each. Every assumption is an input to the agent, so a real answer changes the output.</p>
+
+<div class="qa">
+<h4>1. What are the awareness levels of our visitors today, and do we have any data on that?</h4>
+<p>If we polled visitors with "Which describes you best?", which answer would rank first?</p>
+<ul>
+<li>I'm exploring AI calling agents for the first time.</li>
+<li>I know I need one, and I'm comparing vendors.</li>
+<li>I've used a voice bot or dialer before, and I want something better.</li>
+<li>I already know Sarvam. How do I get started?</li>
+</ul>
+<p class="went"><b>My assumption:</b> Most visitors are new to AI calling agents, so the rebuilt page explains the problem a little more before introducing the product.</p>
+</div>
+
+<div class="qa">
+<h4>2. Is there a page that matters most right now?</h4>
+<ul><li>Is there a page the team already plans to revamp, and why that one?</li></ul>
+<p class="went"><b>My assumption:</b> The lead-qualification use-case page.</p>
+</div>
+
+<div class="qa">
+<h4>3. Who do we expect to land on this page most, and do we have any data on that?</h4>
+<ul>
+<li>The champion or operator, who is closest to the problem and would run the agent day to day?</li>
+<li>Or the executive one level up, who approves the purchase and owns the outcome?</li>
+</ul>
+<p class="went"><b>My assumption:</b></p>
+<ul>
+<li><b>After v1:</b> The business owner of lead conversion (head of sales, growth, digital or CX) in any industry.</li>
+<li><b>After v2:</b> Narrower. One industry, and either champions or executives, with job titles from the research. It shows how the page could differ by vertical and role. It's directional, since it's built on public and competitor data.</li>
+</ul>
+</div>
+
+<div class="qa">
+<h4>4. What matters most to our buyers?</h4>
+<p>If we polled visitors with "What matters most when choosing an AI calling agent?", how would they rank these, and does it change by industry?</p>
+<ul>
+<li>Reaching every lead while intent is fresh</li>
+<li>Quality in Indian languages and dialects</li>
+<li>Passing only qualified, briefed leads to the team</li>
+<li>Cost per qualified lead</li>
+<li>Security and compliance</li>
+<li>Fit with our CRM and systems</li>
+<li>How fast we can go live</li>
+</ul>
+<p class="went"><b>My assumption:</b> The ranking from the voice-of-customer research, and the severity and frequency scores in the positioning study.</p>
+</div>
+
+<div class="qa">
+<h4>5. What are the page's high-level metrics today?</h4>
+<p>The simulated test needs a starting point:</p>
+<ul>
+<li>Monthly visits, and where they come from</li>
+<li>Current conversion rate</li>
+<li>Any breakdown by industry or segment</li>
+</ul>
+<p class="went"><b>My assumption:</b> 2,000 visitors a month, at a 2% conversion rate. Both can be edited in the test plan.</p>
+</div>
+
+<div class="qa">
+<h4>6. Is the motion product-led, sales-led, or both?</h4>
+<ul>
+<li>Every CTA on the page points to "Build an agent" today, while most competitors lead with "Talk to sales".</li>
+<li>Is building an agent the only goal, or should the page also start sales conversations?</li>
+</ul>
+<p class="went"><b>My assumption:</b> Both. A click on either button counts as a conversion, and the analysis decides which one leads.</p>
+</div>
+
+<div class="qa">
+<h4>7. Which proof can we use?</h4>
+<ul>
+<li>Customer results for this use case</li>
+<li>Pricing</li>
+<li>Latency figures</li>
+<li>Named case studies</li>
+</ul>
+<p class="went"><b>My assumption:</b> Only claims on the live page. Stronger ones from the research (₹3/min, &lt;500 ms) are flagged for the team to confirm.</p>
+</div>
+
+<h3>Technical limits</h3>
+<ul>
+<li>Link capture reads the page's server HTML, so pages built entirely in JavaScript come back thin. A screenshot or saved HTML works instead.</li>
+<li>Screenshots are rebuilt as a plain page, so the test measures copy and structure, not visual design.</li>
+<li>The A/B test runs in a sandbox copy of the page. Shipping to sarvam.ai is a separate step.</li>
+<li>The research is mined from public sources. Polls, surveys and interviews with Sarvam's own visitors and customers would sharpen it; the questions above are where I'd start.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2>6. What's next</h2>
+<p>What's here today is a lightweight agent, built in 48 hours. You give it a page, it runs once, and it works from research I gathered by hand. The idea behind it is bigger: an agent that stays connected to what customers are saying, and tells the team when the homepage should change. The method stays the same. What changes is where the inputs come from and when the agent runs.</p>
+
+<div class="strip">
+<span>Customer data sources</span><i>&rarr;</i>
+<span>One shared store</span><i>&rarr;</i>
+<span>Agent, same method</span><i>&rarr;</i>
+<span>"I think the homepage needs these edits"</span><i>&rarr;</i>
+<span class="h">A person reviews</span><i>&rarr;</i>
+<span>Test</span>
+</div>
+
+<h3>Where the inputs would come from</h3>
+<ul>
+<li><b>Sales calls.</b> Recordings and transcripts from Gong, or whatever tool records calls. This becomes the main voice-of-customer source, in place of public research.</li>
+<li><b>CRM notes.</b> HubSpot deal notes, lost reasons and form fills.</li>
+<li><b>Sales qualification fields.</b> Budget, need, timeline and who signs (BANT, or whichever framework sales uses). This shows which buyer group the page should speak to.</li>
+<li><b>On-site polls.</b> A one-question poll on the homepage, to learn how aware visitors are when they land.</li>
+<li><b>The research sheets.</b> The voice-of-customer and UVP sheets, kept current instead of built once.</li>
+</ul>
+
+<p>The agent would check these weekly, or sooner when enough new data comes in, and suggest edits to the homepage for a person to approve. Test results would go back in, so it learns what worked.</p>
+<p class="note">I see this as where it could go, not something I'd have ready on day one. Ideally it runs on the shared GTM brain the team already has. What it looks like in practice depends on the tools Sarvam uses and on consent for using recorded calls, so I'd check both with the team first.</p>
+</body></html>

@@ -5,7 +5,7 @@ An agent that reviews a Sarvam page the way a product marketer would. It tears t
 Built in about 48 hours as an MVP, for one page: Sarvam's lead-qualification use-case page.
 
 - **Live app:** https://site-experiments.aangeen.workers.dev (sign in with the shared team password)
-- **Submission note** (architecture, method, Jev, real vs. simulated, assumptions): shared separately
+- **Build notes** (architecture, method, Jev, real vs. simulated, assumptions): https://site-experiments.aangeen.workers.dev/note.html, also linked in the app's sidebar
 
 ## What a run does
 
