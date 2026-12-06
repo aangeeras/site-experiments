@@ -31,6 +31,14 @@ describe("the current page's sections", () => {
     expect(sectionsForPrompt(s, blocks)).toContain(`S3 [${s[2].heading_id}] "Other use cases" (2 blocks): Collections and renewals.`);
   });
 
+  it("starts the page at its main heading: the site's header and menu are not a section", () => {
+    const { blocks } = page();
+    const banner = { ...blocks[0], id: "b0", kind: "cta" as const, text: "New model is live. Try it now", order: -1, nav: true };
+    const s = pageSections([banner, ...blocks]);
+    expect(s[0]).toMatchObject({ key: "S1", heading: "Automate lead qualification" });
+    expect(s.flatMap((x) => x.block_ids)).not.toContain("b0");
+  });
+
   it("reads the plan the rebuild returns, tolerating loose section names and decisions", () => {
     const r = RebuildSchema.parse({
       summary: "x",

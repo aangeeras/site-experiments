@@ -3,6 +3,7 @@ import type { Block } from "./blocks";
 import type { Change } from "./schemas";
 import type { Destinations } from "./destinations";
 import { cleanCopy } from "./copy-clean";
+import { siteChrome } from "./sections";
 
 // Applying a variant is deterministic: the LLM proposes block-level edits, and
 // this code applies them to the baseline HTML. No model ever writes HTML.
@@ -55,8 +56,8 @@ export function validateChanges(
   const rejected: Array<{ change: Change; reason: string }> = [];
   const touched = new Set<string>();
   // The site's own header (announcement bar, menu) sits before the page's main heading: not this page's copy.
-  const h1 = blocks.find((b) => b.kind === "heading" && b.level === 1);
-  const chrome = (b: Block) => !!b.nav || (!!h1 && b.order < h1.order);
+  const header = siteChrome(blocks);
+  const chrome = (b: Block) => header.has(b.id);
   for (const raw of changes) {
     // No research codes, block ids or [NEEDS …] tags in text visitors read.
     const c: Change = {
