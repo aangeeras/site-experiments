@@ -38,8 +38,8 @@ const STEPS = [
 const STEPS_TWO = [
   { key: "input", label: "Input" },
   { key: "questions", label: "Who it's for" },
-  { key: "rating", label: "Teardown" },
   { key: "variant", label: "Before & after" },
+  { key: "rating", label: "Teardown" },
   { key: "approval", label: "Approval" },
   { key: "expect", label: "What we expect" },
   { key: "sim", label: "Simulated test" },
@@ -48,16 +48,17 @@ const STEPS_TWO = [
 ] as const;
 
 function stepIndexTwo(status: string): number {
+  // Shown in page order; the teardown (step 4) runs before the new versions (step 3) are written.
   switch (status) {
     case "capturing":
       return 0;
     case "needs_input":
       return 1;
     case "assessing":
-      return 2;
+      return 3;
     case "generating":
     case "verifying":
-      return 3;
+      return 2;
     case "awaiting_approval":
     case "rejected":
       return 4;
@@ -325,7 +326,7 @@ export function ExperimentView(props: {
             <span className="flex-1">
               {twoVersions ? (
                 <>
-                  <b>Your approval is needed.</b> After v1 is ready: compare it with your page in step 4, then approve it in step 5 (one click), or ask for changes.
+                  <b>Your approval is needed.</b> After v1 is ready: compare it with your page in step 3, then approve it in step 5 (one click), or ask for changes.
                 </>
               ) : (
                 <>
@@ -335,7 +336,7 @@ export function ExperimentView(props: {
               )}
             </span>
             <a href="#variant" className="rounded-md border border-border bg-background px-3 py-1.5 hover:bg-muted">
-              {twoVersions ? "Compare in step 4" : "Review the changes"}
+              {twoVersions ? "Compare in step 3" : "Review the changes"}
             </a>
             <a href="#approval" className="rounded-md bg-foreground px-3 py-1.5 text-background hover:opacity-90">
               Go to approval
@@ -518,14 +519,15 @@ export function ExperimentView(props: {
         )}
       </Section>
 
-      {/* 3. Rating */}
-      <Section n={3} title={twoVersions ? "Teardown of your page today" : a?.version === 1 || !a ? "Conversion copy teardown" : "Rating and suggested improvements"} muted={!a}>
+      {/* 3. Rating (older experiments; the two-version layout shows its teardown after Before and after) */}
+      {!twoVersions && (
+      <Section n={3} title={a?.version === 1 || !a ? "Conversion copy teardown" : "Rating and suggested improvements"} muted={!a}>
         {!a ? (
           <p className="text-sm text-muted-foreground">{exp.status === "assessing" ? "Running the teardown…" : "Not run yet."}</p>
         ) : a.version === 1 ? (
           <div className="space-y-4">
             <VocSummary voc={exp.teardown_request?.voc} />
-            <TeardownView t={a} experimentId={exp.id} compact={twoVersions} />
+            <TeardownView t={a} experimentId={exp.id} />
           </div>
         ) : (
           <div className="space-y-5">
@@ -598,11 +600,12 @@ export function ExperimentView(props: {
           </div>
         )}
       </Section>
+      )}
 
       {twoVersions ? (
         <>
-          {/* 4. Before and after */}
-          <Section n={4} title="Before and after" muted={!rev} id="variant">
+          {/* 3. Before and after */}
+          <Section n={3} title="Before and after" muted={!rev} id="variant">
             {!rev ? (
               <p className="text-sm text-muted-foreground">
                 {["assessing", "generating", "verifying"].includes(exp.status) ? "Writing the new versions (After v1 and After v2)…" : "Not run yet."}
@@ -611,6 +614,18 @@ export function ExperimentView(props: {
               <div className="space-y-2">
                 <p className="text-sm text-muted-foreground">Two new versions of your page, scored with the same checklist as the teardown.</p>
                 <BeforeAfter exp={exp} rev={rev} blocks={snap?.blocks ?? []} />
+              </div>
+            )}
+          </Section>
+
+          {/* 4. Teardown of the page today: the score, with the full analysis in one dropdown */}
+          <Section n={4} title="Teardown of your page today" muted={!a}>
+            {!a ? (
+              <p className="text-sm text-muted-foreground">{exp.status === "assessing" ? "Running the teardown…" : "Not run yet."}</p>
+            ) : (
+              <div className="space-y-4">
+                <VocSummary voc={exp.teardown_request?.voc} />
+                <TeardownView t={a} experimentId={exp.id} compact blocks={snap?.blocks ?? []} />
               </div>
             )}
           </Section>
@@ -656,7 +671,7 @@ export function ExperimentView(props: {
             ) : (
               <div className="space-y-3 text-sm">
                 <p className="flex flex-wrap items-center gap-2 text-muted-foreground">
-                  <Label tone="projection">estimate, not data</Label> A guess from the checklist scores in step 4, before any test.
+                  <Label tone="projection">estimate, not data</Label> A guess from the checklist scores in step 3, before any test.
                 </p>
                 <SimulatedMonth
                   plain

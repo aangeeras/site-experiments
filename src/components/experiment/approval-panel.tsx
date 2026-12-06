@@ -199,7 +199,7 @@ export function ApprovalPanel({
             <div className="min-w-0 flex-1">
               <div className="font-semibold">Approve After v1 for the test</div>
               <p className="text-sm text-muted-foreground">
-                One click approves the whole page as you see it in step 4: {changes.length} changes
+                One click approves the whole page as you see it in step 3: {changes.length} changes
                 {pending.length > 0 && (
                   <>
                     , with {confirmed} claim{confirmed === 1 ? "" : "s"} confirmed and {pending.length - confirmed} on safe wording
