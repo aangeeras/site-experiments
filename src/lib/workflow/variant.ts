@@ -171,7 +171,8 @@ export function validateChanges(
   return { ok, rejected };
 }
 
-const words = (x?: string) => (x ?? "").trim().split(/\s+/).filter(Boolean).length;
+/** Words with a letter or digit in them: a dash between two phrases is not a word. */
+const words = (x?: string) => (x ?? "").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 /** Letters and digits only: "Website enquiryJust now" and "Website enquiry – just now" are the same line. */
 const letters = (x?: string) => (x ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
@@ -198,8 +199,10 @@ export function slotProblem(c: Change, b: Block): string | null {
   const longest = Math.max(words(c.after), words(c.pending_after));
   if (b.kind === "cta" && longest > 6) return `a button label is at most 6 words (got ${longest})`;
   const today = words(b.text);
+  // The page's main headline carries the new promise, and may run longer than today's.
+  if (b.kind === "heading" && b.level === 1) return longest > 25 ? `the main headline is at most 25 words (got ${longest})` : null;
   if (today <= 10) {
-    const limit = Math.max(12, today * 2 + 2);
+    const limit = Math.max(14, today * 2 + 3);
     if (longest > limit) return `too long for its place: ${today} words today, at most ${limit} here (got ${longest})`;
   }
   return null;

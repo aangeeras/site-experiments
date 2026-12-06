@@ -26,6 +26,25 @@ Claims in version B that are not yet confirmed (pending: give a safe "after" and
 ${[...b.open_flags, ...b.auto_flags].map((f) => `- ${f}`).join("\n") || "- none"}`;
 }
 
+/** Edits that put the rebuild's headline and subhead into the hero, for whichever of the two no edit already changed. */
+export function heroEdits(
+  ok: Array<Pick<AppliedChange, "block_id" | "op">>,
+  blocks: Block[],
+  sections: PageSection[],
+  versionB: Pick<RebuildOk, "hero"> | null | undefined
+): Array<{ block_id: string; op: "rewrite"; after: string; rationale: string }> {
+  const h = versionB?.hero;
+  const top = sections[0];
+  if (!h?.headline || !top?.heading_id) return [];
+  const edited = (id: string) => ok.some((c) => c.block_id === id && (c.op === "rewrite" || c.op === "remove_section"));
+  if (ok.some((c) => c.block_id === top.heading_id && c.op === "remove_section")) return [];
+  const out: Array<{ block_id: string; op: "rewrite"; after: string; rationale: string }> = [];
+  if (!edited(top.heading_id)) out.push({ block_id: top.heading_id, op: "rewrite", after: h.headline, rationale: "The new promise (UVP) from the rebuilt page" });
+  const sub = blocks.find((b) => top.block_ids.includes(b.id) && b.kind === "paragraph");
+  if (h.subhead && sub && !edited(sub.id)) out.push({ block_id: sub.id, op: "rewrite", after: h.subhead, rationale: "The new promise's subhead from the rebuilt page" });
+  return out;
+}
+
 function guardOf(opts: { baselineHtml?: string; primaryCtaId: string | null }) {
   return opts.baselineHtml ? { html: opts.baselineHtml, primaryCtaId: opts.primaryCtaId } : undefined;
 }
@@ -323,5 +342,8 @@ async function reworkVariant(opts: ReworkOpts): Promise<{ changes: AppliedChange
   if (ok.length === 0) {
     throw new Error(`The model proposed no applicable edits (${[...errors, ...rejected.map((r) => r.reason)].join("; ")})`);
   }
+  // The new promise always reaches the hero: when no edit carried it there, the rebuild's own headline and subhead go in.
+  const hero = heroEdits(ok, opts.blocks, sections, opts.versionB);
+  if (hero.length) ok = [...ok, ...validateChanges(hero, opts.blocks, opts.destinations, guardOf(opts)).ok];
   return { changes: await repairClaims(ok, opts.blocks, opts.system), summary, rejected, usage, coverage_gaps: gapText(gaps, byKey) };
 }

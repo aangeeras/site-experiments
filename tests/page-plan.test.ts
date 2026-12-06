@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { extractBlocks, pageFromBlocks, textToBlocks } from "@/lib/workflow/blocks";
 import { applyChanges, liveText, validateChanges, withAddedIds } from "@/lib/workflow/variant";
 import { pageSections, sectionsForPrompt } from "@/lib/workflow/sections";
-import { coverageGaps, sectionGroups } from "@/lib/workflow/generate";
+import { coverageGaps, heroEdits, sectionGroups } from "@/lib/workflow/generate";
 import { RebuildSchema } from "@/lib/workflow/teardown/schemas";
 import { renderArm } from "@/lib/workflow/sandbox";
 import { cleanCopy } from "@/lib/workflow/copy-clean";
@@ -123,6 +123,20 @@ describe("cutting and adding sections", () => {
       { block_id: title.id, op: "rewrite", after: "Build my lead qualifier", rationale: "" },
     ]);
     expect(copied.rejected[0].reason).toMatch(/is a button label/);
+  });
+
+  it("lets the main headline carry a long new promise, and puts the promise in the hero when no edit did", () => {
+    const { blocks } = page();
+    const h1 = blocks.find((b) => b.kind === "heading" && b.level === 1)!;
+    const promise = "Your reps only talk to ready leads – AI voice agents qualify every inbound enquiry instantly";
+    expect(validateChanges([{ block_id: h1.id, op: "rewrite", after: promise, rationale: "" }], blocks, {}).ok).toHaveLength(1);
+    const s = pageSections(blocks);
+    const hero = heroEdits([], blocks, s, { hero: { headline: promise, subhead: "In any Indian language.", score: 40 } });
+    expect(hero.map((e) => [e.block_id, e.after])).toEqual([
+      [h1.id, promise],
+      [blocks.find((b) => b.kind === "paragraph")!.id, "In any Indian language."],
+    ]);
+    expect(heroEdits([{ block_id: h1.id, op: "rewrite" }], blocks, s, { hero: { headline: promise, subhead: "", score: 40 } })).toEqual([]);
   });
 
   it("only cuts a section from its heading", () => {

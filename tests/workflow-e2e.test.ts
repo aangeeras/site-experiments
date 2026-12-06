@@ -393,7 +393,7 @@ describe("versions B and C, the full rework, and the two next steps", () => {
 
     // Version C carried into the live page, previewed with its edits highlighted.
     const c = (await db.from("experiments").select("assessment").eq("id", id).single()).data.assessment.rebuild_industry;
-    expect(c.page.changes.map((x: { op: string }) => x.op)).toEqual(["rewrite", "visual_note"]);
+    expect(c.page.changes.map((x: { op: string }) => x.op)).toEqual(["rewrite", "visual_note", "rewrite"]); // the last one: C's own promise put into the hero
     const preview = await import("@/app/api/experiments/[id]/preview/route");
     const cRes = await preview.GET(new Request(`http://t/p?arm=C`), { params: Promise.resolve({ id }) });
     const cHtml = await cRes.text();
