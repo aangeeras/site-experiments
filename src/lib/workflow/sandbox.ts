@@ -42,7 +42,7 @@ export function renderArm(opts: {
     $("head").append(
       // New versions (B, C): what changed, in green. Before (A): what will change, a light red dashed outline.
       opts.arm !== "A"
-        ? `<style data-xp-highlight>${sel}{outline:3px solid #16a34a!important;outline-offset:4px;border-radius:4px;background-color:rgba(22,163,74,.12)!important;scroll-margin-top:160px}</style>`
+        ? `<style data-xp-highlight>${sel}{outline:3px solid #16a34a!important;outline-offset:4px;border-radius:4px;box-shadow:0 0 0 8px rgba(22,163,74,.18)!important;scroll-margin-top:160px}</style>`
         : `<style data-xp-highlight>${sel}{outline:2px dashed #dc2626!important;outline-offset:4px;border-radius:4px;scroll-margin-top:160px}</style>`
     );
     opts.highlight.forEach((id, i) => {
@@ -50,6 +50,19 @@ export function renderArm(opts: {
       if (el.length && !el.attr("id")) el.attr("id", `xp-chg-${i + 1}`);
       else if (el.length) el.before(`<span id="xp-chg-${i + 1}" style="display:block;scroll-margin-top:160px"></span>`);
     });
+  }
+  if (!opts.track && opts.nonce) {
+    // Reviewer previews in step 4: report how far the page is scrolled and accept
+    // "scroll to" from the app, so Before and After can scroll together. The
+    // frame has no same-origin access; this only talks through postMessage.
+    $("body").append(`<script nonce="${opts.nonce}">(function(){var S=null,lock=0;
+function big(e){return e&&e.scrollHeight-e.clientHeight>200}
+function find(){if(S&&big(S))return S;var d=document.scrollingElement;if(big(d))return S=d;var best=null;
+[].forEach.call(document.querySelectorAll("body *"),function(e){var o=getComputedStyle(e).overflowY;if((o=="auto"||o=="scroll")&&big(e)&&(!best||e.scrollHeight>best.scrollHeight))best=e});return S=best||d}
+function ratio(e){var h=e.scrollHeight-e.clientHeight;return h>0?e.scrollTop/h:0}
+document.addEventListener("scroll",function(ev){if(Date.now()<lock)return;var t=ev.target===document?document.scrollingElement:ev.target;if(!big(t))return;S=t;parent.postMessage({xp:"scroll",r:ratio(t)},"*")},true);
+addEventListener("message",function(ev){var d=ev.data;if(!d||d.xp!=="scrollTo")return;var e=find();lock=Date.now()+400;e.scrollTo({top:d.r*(e.scrollHeight-e.clientHeight),behavior:"instant"})});
+addEventListener("load",function(){parent.postMessage({xp:"scroll",r:ratio(find())},"*")})})();</script>`);
   }
   if (opts.label) {
     $("body").prepend(

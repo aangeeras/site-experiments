@@ -13,8 +13,13 @@ import { VocChoiceField, VocSummary, defaultVocChoice, vocChoiceReady, type VocC
 import { TeardownView } from "./teardown-view";
 import { VariantReview } from "./variant-review";
 import { SimulatedMonth, TestPlanPanel, TestRunPanel } from "./test-plan";
+import { SimulatedTest } from "./simulated-test";
+import { BeforeAfter } from "./before-after";
+import { ApprovalPanel } from "./approval-panel";
+import { GROUPS, INDUSTRIES, findPersona, personaIcp, personaId, type BuyerGroup } from "@/lib/workflow/personas";
 import { EngagementView } from "./engagement-view";
 import type { Report } from "@/lib/workflow/report";
+import type { ResearchSummary } from "@/lib/workflow/research";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any;
@@ -30,6 +35,37 @@ const STEPS = [
   { key: "projection", label: "Projection" },
   { key: "findings", label: "Findings" },
 ] as const;
+
+// Experiments with After v1 (all industries, tested) and After v2 (one persona, a proposal).
+const STEPS_TWO = [
+  { key: "input", label: "Input" },
+  { key: "questions", label: "Who it's for" },
+  { key: "variant", label: "Before & after" },
+  { key: "rating", label: "Teardown" },
+  { key: "approval", label: "Approval" },
+  { key: "expect", label: "What we expect" },
+  { key: "sim", label: "Simulated test" },
+] as const;
+
+function stepIndexTwo(status: string): number {
+  // Shown in page order; the teardown (step 4) runs before the new versions (step 3) are written.
+  switch (status) {
+    case "capturing":
+      return 0;
+    case "needs_input":
+      return 1;
+    case "assessing":
+      return 3;
+    case "generating":
+    case "verifying":
+      return 2;
+    case "awaiting_approval":
+    case "rejected":
+      return 4;
+    default:
+      return 6;
+  }
+}
 
 function stepIndex(status: string): number {
   switch (status) {
@@ -179,6 +215,7 @@ export function ExperimentView(props: {
   report: Report | null;
   requestDefaults?: Record<string, string>;
   vocStatus?: VocStatusProp;
+  research?: ResearchSummary | null;
 }) {
   const { exp, snap, icps, revisions, approvals, report } = props;
   const router = useRouter();
@@ -186,7 +223,11 @@ export function ExperimentView(props: {
   const [err, setErr] = useState<string | null>(null);
   const rev = revisions.find((r) => r.id === exp.current_revision_id) ?? null;
   const working = WORKING.includes(exp.status) || !!exp.pending_step;
-  const current = stepIndex(exp.status);
+  // Before / After v1 / After v2 layout; older experiments keep the original steps.
+  const twoVersions = exp.assessment?.version === 1 && !!exp.teardown_request?.industry;
+  const steps: ReadonlyArray<{ key: string; label: string }> = twoVersions ? STEPS_TWO : STEPS;
+  const current = twoVersions ? stepIndexTwo(exp.status) : stepIndex(exp.status);
+  const live = ["active", "completed", "rollout_pending", "rolled_out", "rollout_rejected"].includes(exp.status);
 
   // Poll while a step is running.
   useEffect(() => {
@@ -210,9 +251,14 @@ export function ExperimentView(props: {
 
   // ---- Step 2 state
   const ctas: Array<{ id: string; text: string; href?: string }> = exp.detected?.ctas ?? [];
-  // The industry for version C (an ICP id); version B is for every industry.
-  const [icpId, setIcpId] = useState<string>(exp.icp_id ?? (icps.find((i) => i.id === "growth-real-estate")?.id ?? icps[0]?.id ?? ""));
-  const [ctaId, setCtaId] = useState<string>(exp.primary_cta_id ?? ctas[0]?.id ?? "");
+  const icpId: string = exp.icp_id ?? icps[0]?.id ?? "";
+  // After v2's reader: an industry and a buyer group from the built-in research.
+  const [industryId, setIndustryId] = useState<string>("real-estate");
+  const [group, setGroup] = useState<BuyerGroup>("executive");
+  const personaKey = personaId(industryId, group);
+  // The main button: the first short one on the page that isn't a sales/contact button (not a banner link).
+  const isSales = (t: string) => /\b(contact|talk to|sales|book a (demo|call|meeting)|request a demo|get in touch|speak)\b/i.test(t);
+  const mainCta = ctas.find((c) => !isSales(c.text) && c.text.length <= 40) ?? ctas.find((c) => !isSales(c.text)) ?? ctas[0] ?? null;
   const [newCta, setNewCta] = useState<string>("Get started");
   const [req, setReq] = useState<Record<string, string>>(() => ({
     company_context: "",
@@ -226,7 +272,6 @@ export function ExperimentView(props: {
     additional_pages_in_scope: "",
     ...(props.requestDefaults ?? {}),
   }));
-  const [action, setAction] = useState<string>(exp.intended_action ?? (ctas[0] ? `Click "${ctas[0].text}"` : `Click "Get started"`));
   const [note, setNote] = useState("");
   const [voc, setVoc] = useState<VocChoice>(() => defaultVocChoice(props.vocStatus ?? null));
   const [rolloutArm, setRolloutArm] = useState<"A" | "B">("B");
@@ -244,7 +289,7 @@ export function ExperimentView(props: {
           <StatusBadge status={exp.status} />
         </div>
         <ol className="flex flex-wrap gap-1.5 text-xs">
-          {STEPS.map((s, i) => (
+          {steps.map((s, i) => (
             <li
               key={s.key}
               className={cn(
@@ -274,11 +319,19 @@ export function ExperimentView(props: {
           <div className="flex flex-wrap items-center gap-3 rounded-lg border-2 border-amber-500/70 bg-amber-500/10 px-4 py-3 text-sm">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
             <span className="flex-1">
-              <b>Your approval is needed.</b> The new version (B) is ready: review its {rev.changes?.length ?? 0} change{rev.changes?.length === 1 ? "" : "s"} against your current page (A), then
-              approve it to start the test, or ask for a revision.
+              {twoVersions ? (
+                <>
+                  <b>Your approval is needed.</b> After v1 is ready: compare it with your page in step 3, then approve it in step 5 (one click), or ask for changes.
+                </>
+              ) : (
+                <>
+                  <b>Your approval is needed.</b> The new version (B) is ready: review its {rev.changes?.length ?? 0} change{rev.changes?.length === 1 ? "" : "s"} against your current page (A),
+                  then approve it to start the test, or ask for a revision.
+                </>
+              )}
             </span>
             <a href="#variant" className="rounded-md border border-border bg-background px-3 py-1.5 hover:bg-muted">
-              Review the changes
+              {twoVersions ? "Compare in step 3" : "Review the changes"}
             </a>
             <a href="#approval" className="rounded-md bg-foreground px-3 py-1.5 text-background hover:opacity-90">
               Go to approval
@@ -309,137 +362,107 @@ export function ExperimentView(props: {
       </Section>
 
       {/* 2. Questions */}
-      <Section n={2} title="Who it's for, and the main button" muted={current < 1}>
+      <Section n={2} title="Who it's for" muted={current < 1}>
         {exp.status === "needs_input" ? (
           <form
-            className="space-y-5"
+            className="space-y-6"
             onSubmit={(e) => {
               e.preventDefault();
+              const persona = findPersona(personaKey);
               act("answers", () =>
-                post(
-                  `/api/experiments/${exp.id}/answers`,
-                  {
-                    ...(ctas.length === 0 ? { new_cta_text: newCta.trim() } : { primary_cta_id: ctaId }),
-                    icp_id: icpId,
-                    industry: icpId,
-                    intended_action: action,
-                    voc,
-                    teardown_request: {
-                      ...Object.fromEntries(Object.entries(req).filter(([k]) => k !== "additional_pages_in_scope")),
-                      additional_pages_in_scope: req.additional_pages_in_scope
-                        .split(/[\s,]+/)
-                        .map((u) => u.trim())
-                        .filter((u) => /^https?:\/\//.test(u))
-                        .slice(0, 3),
-                    },
-                  }
-                )
+                post(`/api/experiments/${exp.id}/answers`, {
+                  // The page's main button is found automatically: the first one that isn't a sales/contact button.
+                  ...(mainCta ? { primary_cta_id: mainCta.id } : { new_cta_text: newCta.trim() }),
+                  icp_id: persona?.industry.icp_id ?? icpId,
+                  industry: personaKey,
+                  intended_action: mainCta ? `Click "${mainCta.text}"` : `Click "${newCta.trim()}"`,
+                  voc,
+                  teardown_request: { company_context: req.company_context },
+                })
               );
             }}
           >
-            <VocChoiceField status={props.vocStatus ?? null} value={voc} onChange={setVoc} />
-            <fieldset className="space-y-2">
-              <legend className="mb-2 text-sm font-medium">Who are the new versions for?</legend>
-              <div className="grid gap-2 text-sm sm:grid-cols-2">
-                <div className="rounded-lg border border-border p-3">
-                  <div className="font-medium">Version B: every industry</div>
-                  <div className="mt-1 text-xs text-muted-foreground">
-                    The same page for business buyers in any industry, with a tighter product value proposition. This is the version that goes into the A/B test.
+            <VocChoiceField status={props.vocStatus ?? null} value={voc} onChange={setVoc} summary={props.research} />
+
+            <div className="space-y-2">
+              <div className="text-sm font-medium">The agent writes two new versions of this page</div>
+              <div className="grid gap-3 text-sm sm:grid-cols-2">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+                  <div className="font-semibold">
+                    After v1 · for all industries <span className="ml-1 rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 align-middle text-[10px] font-semibold uppercase text-sky-700">A/B tested</span>
                   </div>
+                  <p className="mt-1">Keeps the page&apos;s broad goal of speaking to buyers in every industry, and tightens the copy so it works better for all of them. This is the version we test against your current page.</p>
                 </div>
-                <label className="space-y-1 rounded-lg border border-border p-3">
-                  <div className="font-medium">Version C: one industry</div>
-                  <select
-                    value={icpId}
-                    onChange={(e) => setIcpId(e.target.value)}
-                    aria-label="Industry for version C"
-                    className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
-                  >
-                    {icps.map((icp) => (
-                      <option key={icp.id} value={icp.id}>
-                        {icp.name}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="text-xs text-muted-foreground">A page for that industry&apos;s buyers, previewed as a proposal (not in the test).</div>
-                </label>
+                <div className="rounded-xl border border-amber-300 bg-amber-50/60 p-3">
+                  <div className="font-semibold">
+                    After v2 · for one industry <span className="ml-1 rounded border border-amber-500 px-1.5 py-0.5 align-middle text-[10px] font-semibold uppercase text-amber-700">a proposal</span>
+                  </div>
+                  <p className="mt-1">The same page rewritten for one industry and the people you pick below: for example a ready-made page for a real-estate campaign. Not tested here.</p>
+                </div>
               </div>
-            </fieldset>
-            <fieldset className="space-y-2">
-              <legend className="mb-2 text-sm font-medium">Which is the page&apos;s main button? (it leads to the platform)</legend>
-              <p className="-mt-1 text-xs text-muted-foreground">
-                A click on it, or on a sales/contact button, counts as a conversion. The new versions choose which of the two leads, and their wording.
-              </p>
-              {ctas.length === 0 ? (
-                <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
-                  <p>
-                    No button was found on this page, so there&apos;s nothing to count as a conversion yet. Name the button visitors should
-                    click: it will be added at the end of <b>both</b> versions, so only the variant&apos;s other changes differ.
-                  </p>
-                  <Input
-                    value={newCta}
-                    onChange={(e) => {
-                      setNewCta(e.target.value);
-                      setAction(`Click "${e.target.value}"`);
-                    }}
-                    aria-label="Button label to add"
-                    placeholder="e.g. Book a demo"
-                  />
-                </div>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {ctas.map((c) => (
-                    <button
-                      type="button"
-                      key={c.id}
-                      onClick={() => {
-                        setCtaId(c.id);
-                        setAction(`Click "${c.text}"`);
-                      }}
-                      className={cn("rounded-full border px-3 py-1 text-sm", ctaId === c.id ? "border-foreground/40 bg-muted" : "border-border hover:bg-muted")}
-                    >
-                      {c.text}
-                    </button>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-sm font-medium">After v2 is for</div>
+              <label className="flex items-center gap-3 text-sm">
+                Industry
+                <select
+                  value={industryId}
+                  onChange={(e) => setIndustryId(e.target.value)}
+                  aria-label="Industry for After v2"
+                  className="min-w-56 rounded-md border border-border bg-background px-2 py-1.5"
+                >
+                  {INDUSTRIES.map((ind) => (
+                    <option key={ind.id} value={ind.id}>
+                      {ind.name}
+                    </option>
                   ))}
-                </div>
-              )}
-              <Input value={action} onChange={(e) => setAction(e.target.value)} aria-label="Intended action in words" />
-            </fieldset>
-            <details className="rounded-lg border border-border" open={!!props.requestDefaults?.company_context}>
-              <summary className="cursor-pointer px-3 py-2 text-sm font-medium">
-                More context for the teardown <span className="font-normal text-muted-foreground">(optional; empty fields use the master prompt&apos;s defaults and are stated as assumptions)</span>
-              </summary>
-              <div className="grid gap-3 border-t border-border p-3 sm:grid-cols-2">
-                {(
-                  [
-                    ["company_context", "Company context", "What the company sells and to whom", 3],
-                    ["primary_conversion_goal", "Primary conversion goal", "e.g. demo booked, self-serve agent built", 1],
-                    ["traffic_source_and_ad_copy", "Traffic source & ad copy", "e.g. Google ad headline, target keyword", 2],
-                    ["target_audience_override", "Target audience override", "Overrides the ICP above", 2],
-                    ["competitors_to_compare_against", "Competitors to compare against", "", 1],
-                    ["additional_pages_in_scope", "Additional pages in scope (up to 3 URLs)", "https://…/contact-us", 1],
-                    ["messaging_data", "Messaging data", "Customer interviews, reviews, sales-call notes", 3],
-                    ["items_to_skip_or_add", "Checks to skip or add", 'e.g. "skip urgency", "add a check for language coverage"', 2],
-                    ["other_instructions", "Other instructions", "", 1],
-                  ] as const
-                ).map(([key, label, ph, rows]) => (
-                  <label key={key} className={cn("space-y-1 text-xs", (key === "company_context" || key === "messaging_data") && "sm:col-span-2")}>
-                    <span className="font-medium">{label}</span>
-                    <Textarea
-                      rows={rows}
-                      value={req[key]}
-                      placeholder={ph}
-                      onChange={(e) => setReq((r) => ({ ...r, [key]: e.target.value }))}
-                      className="text-sm"
-                    />
-                  </label>
+                </select>
+              </label>
+              <div className="text-sm">
+                Who in {INDUSTRIES.find((i) => i.id === industryId)?.name.toLowerCase()} <span className="text-muted-foreground">(job titles from the built-in research)</span>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(["executive", "champion"] as const).map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setGroup(g)}
+                    className={cn("rounded-xl border p-3 text-left text-sm", group === g ? "border-foreground ring-1 ring-foreground" : "border-border hover:bg-muted")}
+                  >
+                    <div className="font-semibold">
+                      {GROUPS[g].name}: {INDUSTRIES.find((i) => i.id === industryId)?.titles[g].join(", ")}
+                    </div>
+                    <div className="mt-0.5 text-xs text-muted-foreground">{GROUPS[g].line}</div>
+                  </button>
                 ))}
               </div>
-            </details>
-            <Button
-              type="submit"
-              disabled={!icpId || (ctas.length ? !ctaId : newCta.trim().length < 2) || action.length < 3 || !vocChoiceReady(voc) || busy === "answers"}
-            >
+            </div>
+
+            {!mainCta && (
+              <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
+                <p>
+                  No button was found on this page, so there&apos;s nothing to count as a conversion yet. Name the button visitors should click: it&apos;s added at the end of
+                  both versions.
+                </p>
+                <Input value={newCta} onChange={(e) => setNewCta(e.target.value)} aria-label="Button label to add" placeholder="e.g. Book a demo" />
+              </div>
+            )}
+
+            <label className="block space-y-1 text-sm">
+              <span className="font-medium">
+                Anything else the agent should know? <span className="font-normal text-muted-foreground">(optional)</span>
+              </span>
+              <Textarea
+                rows={3}
+                value={req.company_context}
+                placeholder="For example: a product fact that isn't on the page, a claim to avoid, an upcoming launch."
+                onChange={(e) => setReq((r) => ({ ...r, company_context: e.target.value }))}
+              />
+              <span className="block text-xs text-muted-foreground">For example: a product fact that isn&apos;t on the page, a claim to avoid, an upcoming launch.</span>
+            </label>
+
+            <Button type="submit" disabled={(!mainCta && newCta.trim().length < 2) || !vocChoiceReady(voc) || busy === "answers"}>
               {busy === "answers" ? "Starting…" : "Run the teardown"}
             </Button>
           </form>
@@ -447,7 +470,8 @@ export function ExperimentView(props: {
           <p className="text-sm">
             {exp.teardown_request?.industry ? (
               <>
-                Version B: <b>every industry</b> · Version C: <b>{icps.find((i) => i.id === exp.icp_id)?.name ?? exp.icp_id}</b>
+                After v1: <b>all industries</b> · After v2:{" "}
+                <b>{personaIcp(exp.teardown_request.industry)?.name ?? icps.find((i) => i.id === exp.icp_id)?.name ?? exp.icp_id}</b>
               </>
             ) : (
               <>
@@ -461,7 +485,8 @@ export function ExperimentView(props: {
         )}
       </Section>
 
-      {/* 3. Rating */}
+      {/* 3. Rating (older experiments; the two-version layout shows its teardown after Before and after) */}
+      {!twoVersions && (
       <Section n={3} title={a?.version === 1 || !a ? "Conversion copy teardown" : "Rating and suggested improvements"} muted={!a}>
         {!a ? (
           <p className="text-sm text-muted-foreground">{exp.status === "assessing" ? "Running the teardown…" : "Not run yet."}</p>
@@ -541,7 +566,112 @@ export function ExperimentView(props: {
           </div>
         )}
       </Section>
+      )}
 
+      {twoVersions ? (
+        <>
+          {/* 3. Before and after */}
+          <Section n={3} title="Before and after" muted={!rev} id="variant">
+            {!rev ? (
+              <p className="text-sm text-muted-foreground">
+                {["assessing", "generating", "verifying"].includes(exp.status) ? "Writing the new versions (After v1 and After v2)…" : "Not run yet."}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-sm text-muted-foreground">Two new versions of your page, scored with the same checklist as the teardown.</p>
+                <BeforeAfter exp={exp} rev={rev} blocks={snap?.blocks ?? []} />
+              </div>
+            )}
+          </Section>
+
+          {/* 4. Teardown of the page today: the score, with the full analysis in one dropdown */}
+          <Section n={4} title="Teardown of your page today" muted={!a}>
+            {!a ? (
+              <p className="text-sm text-muted-foreground">{exp.status === "assessing" ? "Running the teardown…" : "Not run yet."}</p>
+            ) : (
+              <div className="space-y-4">
+                <VocSummary voc={exp.teardown_request?.voc} />
+                <TeardownView t={a} experimentId={exp.id} compact blocks={snap?.blocks ?? []} />
+              </div>
+            )}
+          </Section>
+
+          {/* 5. Approval */}
+          <Section n={5} title="Your approval" muted={current < 4} id="approval" attention={exp.status === "awaiting_approval" && !!rev}>
+            <ApprovalPanel
+              exp={exp}
+              rev={rev}
+              busy={busy}
+              approvals={approvals}
+              revisions={revisions}
+              onClaim={(index, use) => act("claim", () => post(`/api/experiments/${exp.id}/claims`, { index, use }))}
+              onAll={(use) => act("claim", () => post(`/api/experiments/${exp.id}/claims`, { all: true, use }))}
+              onDecide={(action, n) =>
+                act(action, () =>
+                  post(`/api/experiments/${exp.id}/decision`, action === "revise" ? { action, content_hash: rev.content_hash, note: n } : { action, content_hash: rev.content_hash, note: n || undefined })
+                )
+              }
+              jev={rev?.claim_check?.jev ? <JevBadge jev={rev.claim_check.jev} /> : null}
+              planPanel={
+                exp.decision_rule && rev ? (
+                  <details className="rounded-lg border border-border">
+                    <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">Test plan and decision rule (fixed when you approve)</summary>
+                    <div className="border-t border-border p-3">
+                      <TestPlanPanel
+                        key={JSON.stringify(exp.decision_rule)}
+                        exp={exp}
+                        editable={exp.status === "awaiting_approval"}
+                        onSave={(plan) => act("plan", () => post(`/api/experiments/${exp.id}/plan`, plan))}
+                      />
+                    </div>
+                  </details>
+                ) : null
+              }
+            />
+          </Section>
+
+          {/* 6. What we expect */}
+          <Section n={6} title="What we expect" muted={!rev?.projection?.relative_lift}>
+            {!rev?.projection?.relative_lift || !exp.decision_rule ? (
+              <p className="text-sm text-muted-foreground">Estimated once After v1 is checked.</p>
+            ) : (
+              <div className="space-y-3 text-sm">
+                <p className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                  <Label tone="projection">estimate, not data</Label> A guess from the checklist scores in step 3, before any test.
+                </p>
+                <SimulatedMonth
+                  plain
+                  rule={exp.decision_rule}
+                  projB={rev.projection}
+                  projC={exp.assessment?.rebuild_industry?.status === "ok" ? exp.assessment.rebuild_industry.projection : null}
+                  industry={exp.assessment?.rebuild_industry?.industry?.name ?? null}
+                />
+                {rev.projection.baseline_pct !== undefined && (
+                  <details className="rounded-lg border border-border">
+                    <summary className="cursor-pointer select-none px-3 py-2 font-medium">How this estimate is made</summary>
+                    <p className="border-t border-border p-3 text-muted-foreground">
+                      After v1&apos;s copy was re-scored with the same checklist as the teardown ({rev.projection.baseline_pct}% → {rev.projection.variant_pct}%, {rev.projection.delta_pts >= 0 ? "+" : ""}
+                      {rev.projection.delta_pts} points), and each 10 points is assumed to move clicks by {pct(rev.projection.assumptions.lift_per_10pts, 0)}, ±
+                      {pct(rev.projection.assumptions.uncertainty, 0)}, capped at ±{pct(rev.projection.assumptions.cap, 0)}. Before&apos;s {pct(rev.projection.projected_rate.baseline)} is the rate
+                      you set in the test plan. It inherits the scoring model&apos;s biases; only a test shows the real effect.
+                    </p>
+                  </details>
+                )}
+              </div>
+            )}
+          </Section>
+
+          {/* 7. Simulated test: the last step (results, report and the winner's approval are part of it) */}
+          <Section n={7} title="Simulated test" muted={!live}>
+            {!exp.decision_rule ? (
+              <p className="text-sm text-muted-foreground">Available once After v1 is ready.</p>
+            ) : (
+              <SimulatedTest exp={exp} rev={rev} rows={report?.analyses ?? []} live={live} />
+            )}
+          </Section>
+        </>
+      ) : (
+        <>
       {/* 4. Variant */}
       <Section n={4} title="The new version (B): what changes, and the checks" muted={!rev} id="variant">
         {!rev ? (
@@ -935,6 +1065,8 @@ export function ExperimentView(props: {
           </div>
         )}
       </Section>
+        </>
+      )}
     </div>
   );
 }

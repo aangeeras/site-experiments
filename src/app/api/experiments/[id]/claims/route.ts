@@ -5,12 +5,16 @@ import { createServiceSupabase } from "@/lib/supabase/service";
 import { contentHash } from "@/lib/hash";
 import { applyChanges, type AppliedChange } from "@/lib/workflow/variant";
 
-// "Subject to approval": a reviewer confirms (or removes) one pending claim in
+// "Subject to approval": a reviewer confirms (or removes) one pending claim, or all of them, in
 // version B before approving. Confirming puts the text with the claim live in
 // B; removing puts the safe text back. Either way B is re-rendered and
 // re-hashed, so an earlier approval no longer matches and the approval covers
 // exactly what was confirmed.
-const Body = z.object({ index: z.number().int().min(0), use: z.enum(["pending", "safe"]) });
+// One claim ({ index, use }) or every pending claim at once ({ all: true, use }).
+const Body = z.union([
+  z.object({ index: z.number().int().min(0), use: z.enum(["pending", "safe"]) }),
+  z.object({ all: z.literal(true), use: z.enum(["pending", "safe"]) }),
+]);
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const user = await requireUser();
@@ -30,12 +34,19 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (!rev || !snap) return NextResponse.json({ error: "Version not found" }, { status: 404 });
 
   const changes = [...(rev.changes as AppliedChange[])];
-  const c = changes[parsed.data.index];
-  if (!c?.pending_after) return NextResponse.json({ error: "That edit has no pending claim" }, { status: 400 });
-  changes[parsed.data.index] =
-    parsed.data.use === "pending"
-      ? { ...c, use_pending: true, confirmed_by: user.userId, confirmed_at: new Date().toISOString() }
-      : { ...c, use_pending: false, confirmed_by: undefined, confirmed_at: undefined };
+  const body = parsed.data;
+  const indexes = "all" in body ? changes.flatMap((c, i) => (c.pending_after ? [i] : [])) : [body.index];
+  if (!indexes.length || indexes.some((i) => !changes[i]?.pending_after)) {
+    return NextResponse.json({ error: "That edit has no pending claim" }, { status: 400 });
+  }
+  const now = new Date().toISOString();
+  for (const i of indexes) {
+    const c = changes[i];
+    changes[i] =
+      body.use === "pending"
+        ? { ...c, use_pending: true, confirmed_by: user.userId, confirmed_at: now }
+        : { ...c, use_pending: false, confirmed_by: undefined, confirmed_at: undefined };
+  }
 
   const variant_html = applyChanges(snap.html, changes);
   const content_hash = await contentHash({ baselineSha: snap.sha256, changes, decisionRule: exp.decision_rule });

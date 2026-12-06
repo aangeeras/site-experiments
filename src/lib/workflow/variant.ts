@@ -2,6 +2,7 @@ import * as cheerio from "cheerio";
 import type { Block } from "./blocks";
 import type { Change } from "./schemas";
 import type { Destinations } from "./destinations";
+import { cleanCopy } from "./copy-clean";
 
 // Applying a variant is deterministic: the LLM proposes block-level edits, and
 // this code applies them to the baseline HTML. No model ever writes HTML.
@@ -26,7 +27,9 @@ export function withAddedIds(baselineHtml: string, changes: AppliedChange[]): Ap
 const FLAG = /\s*\[NEEDS (?:PROOF|PRODUCT CONFIRMATION):[^\]]*\]/gi;
 
 /** The text a change puts on the page: the safe text, or the pending one once a reviewer confirmed it. */
-export function liveText(c: Pick<Change, "after" | "pending_after" | "use_pending">): string {
+export function liveText(c: Pick<Change, "op" | "after" | "pending_after" | "use_pending" | "body" | "bullets">): string {
+  if (c.op === "add_section") return [c.after, c.body, ...(c.bullets ?? [])].filter(Boolean).join("\n");
+  if (c.op === "remove_section") return "";
   return (c.use_pending && c.pending_after ? c.pending_after : c.after) ?? "";
 }
 
@@ -39,14 +42,22 @@ export function validateChanges(
   const ok: AppliedChange[] = [];
   const rejected: Array<{ change: Change; reason: string }> = [];
   const touched = new Set<string>();
-  for (const c of changes) {
+  for (const raw of changes) {
+    // No research codes, block ids or [NEEDS …] tags in text visitors read.
+    const c: Change = {
+      ...raw,
+      after: cleanCopy(raw.after),
+      pending_after: cleanCopy(raw.pending_after),
+      body: cleanCopy(raw.body),
+      bullets: raw.bullets?.map((x) => cleanCopy(x)).filter(Boolean),
+    };
     const b = byId.get(c.block_id);
     if (!b) {
       rejected.push({ change: c, reason: `unknown block ${c.block_id}` });
       continue;
     }
-    // One edit per block and kind; added buttons count per destination.
-    const key = `${c.op}:${c.block_id}${c.op === "add_cta" ? `:${c.destination ?? ""}` : ""}`;
+    // One edit per block and kind; added buttons count per destination, added sections per headline.
+    const key = `${c.op}:${c.block_id}${c.op === "add_cta" ? `:${c.destination ?? ""}` : c.op === "add_section" ? `:${c.after ?? ""}` : ""}`;
     if (touched.has(key)) {
       rejected.push({ change: c, reason: "duplicate edit for block" });
       continue;
@@ -68,6 +79,21 @@ export function validateChanges(
     if (c.op === "move_before" && (!c.target_block_id || !byId.has(c.target_block_id) || c.target_block_id === c.block_id)) {
       rejected.push({ change: c, reason: "move_before needs a different, existing target_block_id" });
       continue;
+    }
+    if (c.op === "remove_section" && b.kind !== "heading") {
+      rejected.push({ change: c, reason: `remove_section needs a section's heading, not ${b.kind} ${c.block_id}` });
+      continue;
+    }
+    if (c.op === "add_section") {
+      const t = c.target_block_id ? byId.get(c.target_block_id) : undefined;
+      if (!t || t.kind !== "heading") {
+        rejected.push({ change: c, reason: "add_section needs target_block_id: the heading of the section whose layout it reuses" });
+        continue;
+      }
+      if (!c.after?.trim()) {
+        rejected.push({ change: c, reason: "add_section needs a headline in after" });
+        continue;
+      }
     }
     let href: string | undefined;
     if (c.op === "add_cta") {
@@ -92,8 +118,8 @@ export function validateChanges(
       pending_after: pending && pending !== after && c.op !== "move_before" ? pending : undefined,
       pending_claim: pending && pending !== after ? c.pending_claim : undefined,
       use_pending: undefined,
-      before: c.op === "add_cta" || c.op === "visual_note" ? "" : b.text,
-      kind: c.op === "add_cta" ? "cta" : c.op === "visual_note" ? "paragraph" : b.kind,
+      before: c.op === "add_cta" || c.op === "visual_note" || c.op === "add_section" ? "" : b.text,
+      kind: c.op === "add_cta" ? "cta" : c.op === "visual_note" ? "paragraph" : c.op === "add_section" ? "heading" : b.kind,
       ...(href ? { href } : {}),
     });
   }
@@ -110,6 +136,41 @@ function movable(el: Sel): Sel {
   return el;
 }
 
+/**
+ * A whole section, from its heading: the <section> it opens, or, on a page
+ * without section wrappers, the heading and everything after it up to the next
+ * heading of the same or a higher level.
+ */
+function sectionRun($: cheerio.CheerioAPI, el: Sel): Sel {
+  const m = movable(el);
+  if (m.is("section") && !el.is("section")) return m;
+  const lvl = Number(((el.get(0) as { tagName?: string } | undefined)?.tagName ?? "h2").replace(/\D/g, "")) || 2;
+  // Main sections start at h1 or h2 (as in pageSections), so the hero's run ends at the first h2.
+  const stop = Array.from({ length: Math.max(lvl, 2) }, (_, k) => `h${k + 1}`).join(",");
+  const out = [el.get(0)!];
+  for (let n = el.next(); n.length && !n.is(stop) && !n.find(stop).length; n = n.next()) out.push(n.get(0)!);
+  return $(out);
+}
+
+/**
+ * Puts new words into an element without losing its inner markup: a button's
+ * label usually sits in a styled <span> (or a <button> inside a link), so the
+ * text goes into the deepest element that holds all of it.
+ */
+function setText($: cheerio.CheerioAPI, el: Sel, text: string) {
+  const whole = el.text().replace(/\s+/g, " ").trim();
+  let target = el;
+  for (;;) {
+    const next = target
+      .children()
+      .toArray()
+      .find((k) => $(k).text().replace(/\s+/g, " ").trim() === whole);
+    if (!next || !whole) break;
+    target = $(next);
+  }
+  target.text(text);
+}
+
 /** The id an added button gets: above every id on the page, in order of the edits. */
 export function addedCtaIds(baselineHtml: string, changes: AppliedChange[]): Map<number, string> {
   const $ = cheerio.load(baselineHtml);
@@ -119,30 +180,153 @@ export function addedCtaIds(baselineHtml: string, changes: AppliedChange[]): Map
   });
   const out = new Map<number, string>();
   changes.forEach((c, i) => {
-    if (c.op === "add_cta" || c.op === "visual_note") out.set(i, `b${++max}`);
+    if (c.op === "add_cta" || c.op === "visual_note" || c.op === "remove_section" || c.op === "add_section") out.set(i, `b${++max}`);
   });
   return out;
+}
+
+const NOTE_STYLE =
+  "border:2px dashed #94a3b8;border-radius:12px;padding:28px 20px;margin:16px 0;background:#f8fafc;color:#475569;font:14px/1.5 system-ui,sans-serif;text-align:center;";
+
+/**
+ * A new section built on an existing section's layout: its classes and
+ * structure, with the new headline, body and bullets, and none of the template's
+ * own text, ids or images (images become sample boxes for reviewers).
+ */
+function newSection($: cheerio.CheerioAPI, template: Sel, c: AppliedChange, id: string): Sel {
+  const isSection = template.length === 1 && (template.is("section") || template.find("[data-xp-id]").length > 1);
+  const sec: Sel = isSection ? template.clone() : $("<section></section>").append(template.length > 1 ? template.clone() : []);
+  sec.find("[data-xp-id]").addBack().removeAttr("data-xp-id").removeAttr("data-xp-changed").removeAttr("data-xp-moved").removeAttr("data-xp-added");
+  sec.find("[id]").addBack().removeAttr("id");
+  sec.find("img, picture, video, canvas, iframe").each((_, m) => {
+    const box = $("<div></div>");
+    box.attr("data-xp-note", "1");
+    box.attr("style", NOTE_STYLE);
+    box.text("Sample image for this section");
+    $(m).replaceWith(box);
+  });
+  const filled = new Set<unknown>();
+  const fill = (e: Sel, text: string) => {
+    e.text(text);
+    filled.add(e.get(0));
+  };
+  const heads = sec.find("h1, h2, h3, h4, h5, h6");
+  const bullets = c.bullets ?? [];
+  if (heads.length) fill(heads.first(), c.after ?? "");
+  else sec.prepend($("<h2></h2>").text(c.after ?? ""));
+  const paras = sec.find("p");
+  if (c.body) {
+    if (paras.length) fill(paras.first(), c.body);
+    else sec.append($("<p></p>").text(c.body));
+  }
+  const list = sec.find("ul, ol").first();
+  if (bullets.length && list.length) {
+    const item = list.children("li").first().clone();
+    list.children("li").remove();
+    for (const b of bullets) {
+      const li = item.length ? item.clone() : $("<li></li>");
+      fill(li, b);
+      list.append(li);
+    }
+  } else if (bullets.length) {
+    // No list in the layout: the template's sub-headings carry the bullets.
+    heads.slice(1).each((k, h) => {
+      if (k < bullets.length) fill($(h), bullets[k]);
+    });
+    if (heads.length - 1 < bullets.length) {
+      const ul = $("<ul></ul>");
+      for (const b of bullets.slice(Math.max(0, heads.length - 1))) {
+        const li = $("<li></li>");
+        fill(li, b);
+        ul.append(li);
+      }
+      sec.append(ul);
+    }
+  }
+  // Remember which parts held text, so emptied illustration panels can become sample boxes.
+  sec.find("*").each((_, n) => {
+    if ($(n).text().trim()) $(n).attr("data-xp-had-text", "1");
+  });
+  // Clear the template's own words: any leaf element we didn't fill.
+  sec.find("*").each((_, n) => {
+    const e = $(n);
+    if (filled.has(n) || e.is("[data-xp-note]") || e.closest("[data-xp-note]").length) return;
+    if (e.children().length === 0 && e.text().trim() && !e.is("li")) e.remove();
+    else if (e.is("li") && !filled.has(n)) e.remove();
+  });
+  // A panel that held only the template's words (an on-page illustration) is now an
+  // empty shell: show a sample box in its place instead.
+  const holdsFilled = (n: unknown) => [...filled].some((f) => f === n || $(n as never).find(f as never).length > 0);
+  sec.find("[data-xp-had-text]").each((_, n) => {
+    const e = $(n);
+    if (!e.parent().length || e.closest("[data-xp-note]").length) return;
+    if (e.text().trim() || holdsFilled(n)) return;
+    if (e.siblings().toArray().some((x) => filled.has(x as never))) {
+      e.remove(); // a leftover part of a text column we filled: drop it
+      return;
+    }
+    if (e.parents("[data-xp-had-text]").toArray().some((p) => !$(p).text().trim() && !holdsFilled(p))) return; // an emptied ancestor is replaced instead
+    const box = $("<div></div>");
+    box.attr("data-xp-note", "1");
+    box.attr("style", NOTE_STYLE);
+    box.text("Sample image for this section");
+    e.replaceWith(box);
+  });
+  sec.find("[data-xp-had-text]").removeAttr("data-xp-had-text");
+  sec.attr("data-xp-id", id);
+  sec.attr("data-xp-added", "1");
+  sec.attr("data-xp-changed", "1");
+  return sec;
 }
 
 export function applyChanges(baselineHtml: string, changes: AppliedChange[]): string {
   const added = addedCtaIds(baselineHtml, changes);
   const $ = cheerio.load(baselineHtml);
+  // New sections take the layout of their template as it is today, before any edit moves or removes it.
+  const built = new Map<number, Sel>();
+  for (const [i, c] of changes.entries()) {
+    const target = c.op === "add_section" && c.target_block_id ? $(`[data-xp-id="${c.target_block_id}"]`).first() : null;
+    if (target?.length) built.set(i, newSection($, sectionRun($, target), c, added.get(i)!));
+  }
   for (const [i, c] of changes.entries()) {
     const el = $(`[data-xp-id="${c.block_id}"]`).first();
     if (!el.length) continue;
     if (c.op === "add_cta" && c.href) {
       // A new button to an existing destination, styled like the page's own
       // button to that place when there is one.
-      const model = $(`a[href="${c.href.replace(/"/g, '\\"')}"]`).first();
-      const btn = model.length ? model.clone() : $('<a class="btn"></a>');
-      btn.find("*").remove();
+      // The page may link there by a relative path ("/contact-us") or the full address.
+      const same = (h?: string) => !!h && (h === c.href || (h.startsWith("/") && !!c.href && c.href.replace(/^https?:\/\/[^/]+/, "") === h));
+      const links = $("a[href]").toArray().filter((a) => same($(a).attr("href")));
+      // Prefer one that looks like a button (styled, or holding a <button>) over a plain text link.
+      const model = $(links.find((a) => $(a).find("button").length || /rounded|btn|button/.test($(a).attr("class") ?? "")) ?? links[0]);
+      const btn = links.length ? model.clone() : el.is("a") ? el.clone() : $('<a class="btn"></a>');
+      btn.find("[data-xp-id]").removeAttr("data-xp-id");
+      btn.find("[id]").removeAttr("id");
       btn.attr("href", c.href);
       btn.attr("data-xp-id", added.get(i)!);
       btn.attr("data-xp-added", "1");
       btn.attr("data-xp-changed", "1");
       btn.removeAttr("id");
-      btn.text(liveText(c));
+      setText($, btn, liveText(c));
       el.after(btn);
+      continue;
+    }
+    if (c.op === "remove_section") {
+      // The whole section goes; reviewers see a slim marker where it was.
+      const sec = sectionRun($, el);
+      const marker = $("<div></div>");
+      marker.attr("data-xp-id", added.get(i)!);
+      marker.attr("data-xp-note", "1");
+      marker.attr("data-xp-changed", "1");
+      marker.attr("style", NOTE_STYLE + "padding:10px 16px;text-align:left");
+      marker.text(`Removed in this version: “${c.before.slice(0, 80)}”`);
+      sec.first().before(marker);
+      sec.remove();
+      continue;
+    }
+    if (c.op === "add_section") {
+      const sec = built.get(i);
+      if (sec) sectionRun($, el).last().after(sec);
       continue;
     }
     if (c.op === "visual_note") {
@@ -153,10 +337,7 @@ export function applyChanges(baselineHtml: string, changes: AppliedChange[]): st
       box.attr("data-xp-note", "1");
       box.attr("data-xp-added", "1");
       box.attr("data-xp-changed", "1");
-      box.attr(
-        "style",
-        "border:2px dashed #94a3b8;border-radius:12px;padding:28px 20px;margin:16px 0;background:#f8fafc;color:#475569;font:14px/1.5 system-ui,sans-serif;text-align:center"
-      );
+      box.attr("style", NOTE_STYLE);
       box.text(`Sample image: ${c.after ?? ""}`);
       el.after(box);
       continue;
@@ -164,7 +345,7 @@ export function applyChanges(baselineHtml: string, changes: AppliedChange[]): st
     if (c.op === "rewrite" || c.op === "cta") {
       // Replace text but keep the element (and its href/attributes): the CTA
       // destination never changes, which the functional check asserts.
-      el.text(liveText(c));
+      setText($, el, liveText(c));
       el.attr("data-xp-changed", "1");
     } else if (c.op === "move_before" && c.target_block_id) {
       const target = $(`[data-xp-id="${c.target_block_id}"]`).first();

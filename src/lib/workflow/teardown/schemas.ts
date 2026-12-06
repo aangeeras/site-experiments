@@ -189,6 +189,15 @@ const ctaLead = z
   .transform((s) => (/sales|talk|demo|contact/i.test(s) ? "sales" : "platform"))
   .catch("platform");
 
+const decision = z
+  .string()
+  .transform((s) => s.toLowerCase().trim())
+  .pipe(z.enum(["keep", "rewrite", "repurpose", "cut"]).catch("rewrite"));
+const sectionRef = z.union([z.string(), z.number()]).transform((v) => {
+  const m = String(v).match(/S?\s*(\d+)/i);
+  return m ? `S${m[1]}` : String(v);
+});
+
 export const RebuildSchema = z.object({
   summary: text,
   // Who this version is for, its one testable hypothesis, and its calls to action.
@@ -202,6 +211,22 @@ export const RebuildSchema = z.object({
       placement: text.default(""),
     })
     .optional(),
+  // <page_plan>: a decision for every main section of the current page, and the sections to add.
+  page_plan: z
+    .array(
+      z.object({
+        section: sectionRef,
+        job_today: text.default(""),
+        decision,
+        new_job: text.default(""),
+        position: z.union([z.number(), z.string()]).transform((v) => String(v)).default(""),
+        note: text.default(""),
+      })
+    )
+    .default([]),
+  additions: z
+    .array(z.object({ slot: text, layout_from: z.union([sectionRef, z.null()]).default(null), after: z.union([sectionRef, z.null()]).default(null) }))
+    .default([]),
   sections: z.array(z.object({ name: text, copy: copyText, notes: text.default("") })).min(3),
   hero: z.object({ headline: text, subhead: text.default(""), score: score50 }),
   hero_alternatives: z.array(z.object({ headline: text, subhead: text.default(""), score: score50, hypothesis: text.default("") })).default([]),
@@ -223,6 +248,6 @@ export type Rebuild =
       /** Version C only: its copy scored with the same checklist as B (a projection, not evidence). */
       projection?: import("../projection").Projection;
       /** Version C only: its copy carried into the live page (edits applied on demand for the preview), or why that failed. */
-      page?: { changes: import("../variant").AppliedChange[]; created_at: string } | { error: string; created_at: string };
+      page?: { changes: import("../variant").AppliedChange[]; created_at: string; coverage_gaps?: string[] } | { error: string; created_at: string };
     })
   | { status: "failed"; error: string; created_at: string; version?: "B" | "C"; industry?: { id: string; name: string } };

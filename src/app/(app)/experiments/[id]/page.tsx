@@ -5,6 +5,7 @@ import { loadReport } from "@/lib/workflow/report";
 import { ExperimentView } from "@/components/experiment/experiment-view";
 import { defaultRequestFor } from "@/lib/workflow/teardown/request";
 import { vocStatus } from "@/lib/voc";
+import { researchSummary } from "@/lib/workflow/research";
 
 export const dynamic = "force-dynamic";
 
@@ -50,6 +51,7 @@ export default async function ExperimentPage({ params }: { params: Promise<{ id:
       audits={audits ?? []}
       report={report}
       vocStatus={voc}
+      research={voc ? researchSummary() : null}
       requestDefaults={defaultRequestFor(exp.input_kind === "url" ? exp.input_ref : null) as Record<string, string>}
     />
   );

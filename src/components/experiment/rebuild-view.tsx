@@ -11,7 +11,7 @@ import type { Teardown } from "@/lib/workflow/teardown/schemas";
 // existed have none and can get one on demand; a failed rebuild can be retried.
 // Neither affects the A/B test, which runs from the teardown's fix #1.
 
-function RunButton({ experimentId, label, version = "B" }: { experimentId: string; label: string; version?: "B" | "C" }) {
+export function RunButton({ experimentId, label, version = "B" }: { experimentId: string; label: string; version?: "B" | "C" }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -37,7 +37,7 @@ function RunButton({ experimentId, label, version = "B" }: { experimentId: strin
         }}
       >
         {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-        {busy ? "Rebuilding the page (1–3 minutes)…" : label}
+        {busy ? "Rebuilding (1–3 minutes)…" : label}
       </Button>
       {err && <p className="text-xs text-destructive">{err}</p>}
     </div>
@@ -65,7 +65,7 @@ export function RebuildView({ t, experimentId }: { t: Teardown; experimentId: st
   );
 }
 
-function FlagList({ title, note, items }: { title: string; note: string; items: string[] }) {
+export function FlagList({ title, note, items }: { title: string; note: string; items: string[] }) {
   if (!items.length) return null;
   return (
     <div className="space-y-1">
@@ -79,6 +79,72 @@ function FlagList({ title, note, items }: { title: string; note: string; items: 
         ))}
       </ul>
     </div>
+  );
+}
+
+const DECISION: Record<string, { label: string; cls: string }> = {
+  keep: { label: "Keep", cls: "border-slate-400 text-slate-700" },
+  rewrite: { label: "Rewrite", cls: "border-sky-500 text-sky-700" },
+  repurpose: { label: "Repurpose", cls: "border-violet-500 text-violet-700" },
+  cut: { label: "Cut", cls: "border-red-500 text-red-700" },
+};
+
+/** The rebuild's plan for the current page: one decision per section, then the sections to add (<page_plan>). */
+export function PagePlan({ r, open = true }: { r: NonNullable<Teardown["rebuild"]> & { status: "ok" }; open?: boolean }) {
+  const plan = r.page_plan ?? [];
+  const adds = r.additions ?? [];
+  if (!plan.length && !adds.length) return null;
+  const count = (d: string) => plan.filter((p) => p.decision === d).length;
+  return (
+    <details className="rounded-lg border border-border" open={open}>
+      <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">
+        Page plan: {plan.length} sections today · keep {count("keep")}, rewrite {count("rewrite")}, repurpose {count("repurpose")}, cut {count("cut")}
+        {adds.length > 0 && <> · add {adds.length}</>}
+      </summary>
+      <div className="overflow-x-auto border-t border-border">
+        <table className="w-full text-left text-xs">
+          <thead className="text-muted-foreground">
+            <tr className="border-b border-border">
+              <th className="px-3 py-1.5 font-medium">Section</th>
+              <th className="px-3 py-1.5 font-medium">Its job today</th>
+              <th className="px-3 py-1.5 font-medium">Decision</th>
+              <th className="px-3 py-1.5 font-medium">New job and place</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {plan.map((p, i) => {
+              const d = DECISION[p.decision] ?? DECISION.rewrite;
+              return (
+                <tr key={i} className="align-top">
+                  <td className="px-3 py-1.5 font-mono">{p.section}</td>
+                  <td className="px-3 py-1.5">{p.job_today}</td>
+                  <td className="px-3 py-1.5">
+                    <span className={cn("rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase", d.cls)}>{d.label}</span>
+                  </td>
+                  <td className="px-3 py-1.5">
+                    {p.decision === "cut" ? <span className="text-muted-foreground">{p.note || "Removed"}</span> : [p.new_job, p.position, p.note].filter(Boolean).join(" · ")}
+                  </td>
+                </tr>
+              );
+            })}
+            {adds.map((a, i) => (
+              <tr key={`a${i}`} className="align-top">
+                <td className="px-3 py-1.5 font-mono">new</td>
+                <td className="px-3 py-1.5 text-muted-foreground">(missing today)</td>
+                <td className="px-3 py-1.5">
+                  <span className="rounded border border-emerald-500 px-1.5 py-0.5 text-[10px] font-medium uppercase text-emerald-700">Add</span>
+                </td>
+                <td className="px-3 py-1.5">
+                  {a.slot}
+                  {a.after && <> · after {a.after}</>}
+                  {a.layout_from && <span className="text-muted-foreground"> · layout of {a.layout_from}</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
   );
 }
 
@@ -142,6 +208,8 @@ function RebuildCard({ r, version, experimentId, single }: { r: Teardown["rebuil
           )}
         </dl>
       )}
+
+      <PagePlan r={r} />
 
       <div className="rounded-md bg-muted/60 p-3">
         <div className="text-xs text-muted-foreground">Hero · UVP score {r.hero.score}/50</div>

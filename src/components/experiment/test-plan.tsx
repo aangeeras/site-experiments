@@ -29,7 +29,7 @@ function weeksText(rule: DecisionRule): string {
 }
 
 /** How often the planned test returns each verdict, for a few true effects of B. */
-function OddsTable({ rule, lifts = LIFTS }: { rule: DecisionRule; lifts?: number[] }) {
+export function OddsTable({ rule, lifts = LIFTS }: { rule: DecisionRule; lifts?: number[] }) {
   const rows = useMemo(() => lifts.map((l) => ({ l, o: simulateOutcomes(rule, l) })), [rule, lifts]);
   return (
     <table className="w-full text-sm">
@@ -292,7 +292,20 @@ type Proj = { relative_lift: { low: number; mid: number; high: number } } | null
  * assumed baseline (A) and the checklist projections (B, C). A projection,
  * not evidence.
  */
-export function SimulatedMonth({ rule, projB, projC, industry }: { rule: DecisionRule; projB: Proj; projC: Proj; industry: string | null }) {
+export function SimulatedMonth({
+  rule,
+  projB,
+  projC,
+  industry,
+  plain = false,
+}: {
+  rule: DecisionRule;
+  projB: Proj;
+  projC: Proj;
+  industry: string | null;
+  /** Step 6 of the Before / After v1 / After v2 layout: those names, no box or title of its own. */
+  plain?: boolean;
+}) {
   const visitors = rule.plan?.monthly_visitors || rule.n_min_per_arm * 2;
   const p = rule.baseline_rate;
   const row = (name: string, lift: { low: number; mid: number; high: number } | null, note: string) => {
@@ -309,11 +322,40 @@ export function SimulatedMonth({ rule, projB, projC, industry }: { rule: Decisio
       high: Math.round(visitors * hi + noise(hi)),
     };
   };
+  const n = plain ? { a: "Before", b: "After v1 · all industries", c: `After v2 · ${industry ?? "one persona"}`, vs: "Before" } : { a: "A · current page", b: "B · all industries (tested)", c: `C · ${industry ?? "one industry"} (proposal)`, vs: "A" };
   const rows = [
-    row("A · current page", null, `assumed: ${pct(p, 1)} take a next step today`),
-    ...(projB ? [row("B · all industries (tested)", projB.relative_lift, `projected ${projB.relative_lift.mid >= 0 ? "+" : ""}${pct(projB.relative_lift.mid)} vs A`)] : []),
-    ...(projC ? [row(`C · ${industry ?? "one industry"} (proposal)`, projC.relative_lift, `projected ${projC.relative_lift.mid >= 0 ? "+" : ""}${pct(projC.relative_lift.mid)} vs A`)] : []),
+    row(n.a, null, `assumed: ${pct(p, 1)} take a next step today`),
+    ...(projB ? [row(n.b, projB.relative_lift, `estimated ${projB.relative_lift.mid >= 0 ? "+" : ""}${pct(projB.relative_lift.mid)} vs ${n.vs}`)] : []),
+    ...(projC ? [row(n.c, projC.relative_lift, `estimated ${projC.relative_lift.mid >= 0 ? "+" : ""}${pct(projC.relative_lift.mid)} vs ${n.vs}`)] : []),
   ];
+  if (plain) {
+    return (
+      <table className="w-full text-sm">
+        <thead className="text-left text-xs text-muted-foreground">
+          <tr>
+            <th className="py-1 pr-3 font-medium"></th>
+            <th className="py-1 pr-3 font-medium">Out of {num(visitors)} visitors</th>
+            <th className="py-1 pr-3 font-medium">Likely range</th>
+            <th className="py-1 font-medium">Basis</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.name} className="border-t border-border">
+              <td className="py-1.5 pr-3">{r.name}</td>
+              <td className="py-1.5 pr-3 tabular-nums">
+                <b>{num(r.clicks)}</b> click a next step <span className="text-xs text-muted-foreground">({pct(r.rate, 1)})</span>
+              </td>
+              <td className="py-1.5 pr-3 tabular-nums">
+                {num(r.low)}–{num(r.high)}
+              </td>
+              <td className="py-1.5 text-xs text-muted-foreground">{r.note}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
   return (
     <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">

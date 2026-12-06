@@ -12,7 +12,7 @@ process.env.GROQ_API_KEY = "test";
 
 type Call = { system: string; user: string; maxTokens?: number; reasoningEffort?: string };
 const calls: Call[] = [];
-const behaviour = { rebuildFails: false, repairFails: false };
+const behaviour = { rebuildFails: false, repairFails: false, withPlan: false, followupFails: false };
 
 vi.mock("@/lib/llm", () => ({
   jsonCall: vi.fn(async (opts: Call & { schema: { parse: (x: unknown) => unknown } }) => {
@@ -70,6 +70,16 @@ vi.mock("@/lib/llm", () => ({
         hero_alternatives: [{ headline: "Stop losing leads after 7pm", subhead: "", score: 38, hypothesis: "Pain beats desire for this buyer" }],
         after_click: "The demo form should promise a call in the buyer's language.",
         open_flags: ["[NEEDS PROOF: latency figure]"],
+        ...(behaviour.withPlan
+          ? {
+              page_plan: [
+                { section: "S1", job_today: "hero", decision: "rewrite", new_job: "hero for business buyers" },
+                { section: "S2", job_today: "how it works", decision: "rewrite", new_job: "value" },
+                { section: "S3", job_today: "contact", decision: "cut", note: "the hero carries the sales button" },
+              ],
+              additions: [{ slot: "FAQ", layout_from: "S2", after: "S2" }],
+            }
+          : {}),
       };
     } else if (u.startsWith("task: ab_variant (repair)")) {
       if (behaviour.repairFails) throw new Error("repair unavailable");
@@ -84,6 +94,19 @@ vi.mock("@/lib/llm", () => ({
           { block_id: heads[1], op: "visual_note", after: "A site-visit booking on a calendar", rationale: "show the outcome" },
         ],
         summary: "Version C on the page.",
+      };
+    } else if (u.startsWith("task: ab_variant") && u.includes("These plan items were skipped")) {
+      // The follow-up for the plan items the first pass skipped: a cut and an added FAQ.
+      if (behaviour.followupFails) throw new Error("provider overloaded");
+      const plan = u.slice(u.indexOf("PAGE PLAN FOR"), u.indexOf("PAGE BLOCKS"));
+      const cut = plan.match(/^S\d+ \[(b\d+)\] .*: CUT/m)![1];
+      const add = plan.match(/^ADD "FAQ" after S\d+ \[(b\d+)\], layout from S\d+ \[(b\d+)\]/m)!;
+      data = {
+        changes: [
+          { block_id: cut, op: "remove_section", rationale: "plan: cut" },
+          { block_id: add[1], op: "add_section", target_block_id: add[2], after: "Questions buyers ask", body: "Short answers on languages and your CRM.", bullets: ["Which languages does it speak?", "Is it the best in India?"], rationale: "plan: FAQ" },
+        ],
+        summary: "Filled the gaps.",
       };
     } else if (u.startsWith("task: ab_variant") && u.includes("carry version B into this page")) {
       // The full rework: every section, an added sales button, a pending claim,
@@ -375,7 +398,11 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     const cRes = await preview.GET(new Request(`http://t/p?arm=C`), { params: Promise.resolve({ id }) });
     const cHtml = await cRes.text();
     expect(cHtml).toContain("Turn every property enquiry into a booked site visit");
-    expect(cHtml).toContain("version C");
+    expect(cHtml).toContain("After v2");
+    // Previews can scroll together: only their own nonce'd script runs.
+    const nonce = cRes.headers.get("content-security-policy")!.match(/'nonce-([a-z0-9]+)'/)![1];
+    expect(cHtml).toContain(`<script nonce="${nonce}">`);
+    expect(cHtml).toContain('xp:"scroll"');
     expect(cHtml).toContain("Sample image: A site-visit booking on a calendar");
     expect(cHtml).toContain("data-xp-highlight");
     expect(rev.functional_check.passed).toBe(true);
@@ -412,6 +439,32 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     expect((await approve(removed.content_hash)).status).toBe(200);
     // Locked once approved.
     expect((await claim("pending")).status).toBe(409);
+  }, 90_000);
+
+  it("confirms or removes every pending claim at once, and one approval covers the whole page", async () => {
+    const id = await newTwoVersionExperiment();
+    const exp = await runUntilIdle(id);
+    const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
+    const pending = rev.changes.filter((c: { pending_after?: string }) => c.pending_after);
+    expect(pending.length).toBeGreaterThan(1);
+    const claims = await import("@/app/api/experiments/[id]/claims/route");
+    const all = (use: string) => claims.POST(new Request("http://t/c", { method: "POST", body: JSON.stringify({ all: true, use }) }), { params: Promise.resolve({ id }) });
+
+    expect((await all("pending")).status).toBe(200);
+    const { data: on } = await db.from("variant_revisions").select("*").eq("id", rev.id).single();
+    expect(on.changes.filter((c: { pending_after?: string; use_pending?: boolean }) => c.pending_after && c.use_pending)).toHaveLength(pending.length);
+    expect(on.variant_html).toContain("under 60 seconds");
+
+    expect((await all("safe")).status).toBe(200);
+    const { data: off } = await db.from("variant_revisions").select("*").eq("id", rev.id).single();
+    expect(off.changes.some((c: { use_pending?: boolean }) => c.use_pending)).toBe(false);
+    expect(off.variant_html).not.toContain("under 60 seconds");
+
+    // No claim decided one by one: a single approval still starts the test.
+    const decision = await import("@/app/api/experiments/[id]/decision/route");
+    const res = await decision.POST(new Request("http://t/d", { method: "POST", body: JSON.stringify({ action: "approve", content_hash: off.content_hash }) }), { params: Promise.resolve({ id }) });
+    expect(res.status).toBe(200);
+    expect((await db.from("experiments").select("status").eq("id", id).single()).data.status).toBe("active");
   }, 90_000);
 
   it("counts either next step, and reports click type, sections reached and where clicks happened", async () => {
@@ -464,6 +517,15 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     expect(c.A.platform + c.A.sales).toBe(clear.analysis.A.conversions);
     expect(c.B.platform + c.B.sales).toBe(clear.analysis.B.conversions);
     expect(clear.engagement!.sections[0].A).toBe(clear.analysis.A.exposures); // everyone sees the first section
+
+    // "Download report": the whole page in one file, simulated and real kept apart.
+    const exportRoute = await import("@/app/api/experiments/[id]/export/route");
+    const res = await exportRoute.GET(new Request("http://t/e"), { params: Promise.resolve({ id }) });
+    expect(res.headers.get("content-disposition")).toMatch(/attachment; filename="experiment-/);
+    const md = await res.text();
+    for (const h of ["## 3. Before and after", "### After v1 · for all industries", "## 4. Teardown of your page today", "## 5. Approval", "## 6. What we expect", "## 7. Simulated test"]) expect(md).toContain(h);
+    expect(md).toContain("| SIMULATED · Example: a clear win |");
+    expect(md).toMatch(/\| REAL visitors \| 0\.00% \(0\/3\) \| 33\.33% \(1\/3\)/);
   }, 90_000);
 
   it("when no safe wording comes back, a claim stays pending with today's text live, and B is never reverted wholesale", async () => {
@@ -482,3 +544,100 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     expect(rev.variant_html).toContain("Call every lead while they still care, in their own language");
   }, 90_000);
 });
+
+describe("the page plan drives the writer", () => {
+  it("gives the writer the plan, fills what it skipped in one more call, and keeps only supported claims in a new section", async () => {
+    behaviour.withPlan = true;
+    calls.length = 0;
+    try {
+      const id = await newTwoVersionExperiment();
+      const exp = await runUntilIdle(id);
+      expect(exp.status).toBe("awaiting_approval");
+      expect(exp.assessment.rebuild.page_plan.map((p: { decision: string }) => p.decision)).toEqual(["rewrite", "rewrite", "cut"]);
+
+      const writer = calls.filter((c) => c.user.startsWith("task: ab_variant\n"));
+      expect(writer).toHaveLength(2); // the page is short: one pass, then one follow-up
+      expect(writer[0].user).toContain("PAGE PLAN FOR THE PAGE");
+      expect(writer[0].user).toMatch(/^S3 \[b\d+\] "Talk to us": CUT/m);
+      expect(writer[0].user).toMatch(/^ADD "FAQ" after S2/m);
+      expect(writer[1].user).toContain("These plan items were skipped");
+      const followPlan = writer[1].user.slice(writer[1].user.indexOf("PAGE PLAN FOR"), writer[1].user.indexOf("PAGE BLOCKS"));
+      expect(followPlan).not.toMatch(/^S1 /m); // only the gaps
+      expect(followPlan).toMatch(/^S3 \[b\d+\] "Talk to us": CUT/m);
+
+      const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
+      expect(rev.projection.coverage_gaps).toEqual([]);
+      const ops = rev.changes.map((c: { op: string }) => c.op);
+      expect(ops).toContain("remove_section");
+      const faq = rev.changes.find((c: { op: string }) => c.op === "add_section");
+      expect(faq.bullets).toEqual(["Which languages does it speak?"]); // "the best in India" isn't on the page
+      expect(rev.variant_html).toContain("Questions buyers ask");
+      expect(rev.variant_html).not.toContain("best in India");
+      expect(rev.variant_html).not.toContain(">Contact us<"); // the cut section is gone
+      expect(rev.claim_check.rules.pass).toBe(true);
+    } finally {
+      behaviour.withPlan = false;
+    }
+  }, 90_000);
+
+  it("reports plan items still not carried out, and never blocks the version", async () => {
+    behaviour.withPlan = true;
+    behaviour.followupFails = true;
+    try {
+      const id = await newTwoVersionExperiment();
+      const exp = await runUntilIdle(id);
+      expect(exp.status).toBe("awaiting_approval");
+      const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
+      expect(rev.projection.coverage_gaps).toEqual(['S3 "Talk to us": planned to cut, but no edit does it', 'New section "FAQ" was planned but not added']);
+      expect(rev.variant_html).toContain("Call every lead while they still care, in their own language");
+    } finally {
+      behaviour.withPlan = false;
+      behaviour.followupFails = false;
+    }
+  }, 90_000);
+});
+
+describe("After v2 is for an industry and buyer group from the built-in research", () => {
+  it("the answers step takes an industry and buyer group, and After v2 is written for them", async () => {
+    const { personaIcp, findPersona, INDUSTRIES } = await import("@/lib/workflow/personas");
+    // Every industry has both groups, with titles, and maps to a row of the ICP table.
+    for (const ind of INDUSTRIES) {
+      expect(ind.titles.executive.length).toBeGreaterThan(0);
+      expect(ind.titles.champion.length).toBeGreaterThan(0);
+      const { data } = await db.from("icps").select("id").eq("id", ind.icp_id).maybeSingle();
+      expect(data?.id).toBe(ind.icp_id);
+    }
+    expect(findPersona("real-estate:executive")?.industry.name).toBe("Real estate");
+    expect(findPersona("real-estate:boss")).toBeNull();
+    expect(personaIcp("real-estate:champion")!.description).toContain("Director AI & Technology");
+
+    // A page waiting for answers, with a platform button and a sales button.
+    const id = await newTwoVersionExperiment();
+    await db.from("experiments").update({ status: "needs_input", pending_step: null, teardown_request: null }).eq("id", id);
+    const snapRow = (await db.from("page_snapshots").select("blocks").eq("experiment_id", id).single()).data;
+    const build = snapRow.blocks.find((b: { text: string }) => b.text === "Build an agent");
+    const answers = await import("@/app/api/experiments/[id]/answers/route");
+    const send = (body: unknown) => answers.POST(new Request("http://t/a", { method: "POST", body: JSON.stringify(body) }), { params: Promise.resolve({ id }) });
+    // The persona must match its industry's ICP row.
+    expect((await send({ icp_id: "growth-lending", industry: "real-estate:executive", intended_action: 'Click "Build an agent"', primary_cta_id: build.id, voc: { choice: "none" } })).status).toBe(400);
+    const ok = await send({
+      icp_id: "growth-real-estate",
+      industry: "real-estate:executive",
+      intended_action: 'Click "Build an agent"',
+      primary_cta_id: build.id,
+      voc: { choice: "none" },
+      teardown_request: { company_context: "Voice agents for Indian enterprises." },
+    });
+    expect(ok.status).toBe(200);
+    calls.length = 0;
+    const exp = await runUntilIdle(id);
+    expect(exp.status).toBe("awaiting_approval");
+    expect(exp.teardown_request.industry).toBe("real-estate:executive");
+    // After v2's writer got the executive buyers in real estate, with their titles from the research.
+    const c = calls.find((x) => x.user.startsWith("task: rebuild (C"))!;
+    expect(c.user).toMatch(/^task: rebuild \(C, Executive buyers, real estate/);
+    expect(c.user).toContain("Chief AI & Strategy Officer, CTO, CIO, CMO");
+    expect(exp.assessment.rebuild_industry.industry).toEqual({ id: "real-estate:executive", name: "Executive buyers, real estate" });
+  }, 90_000);
+});
+

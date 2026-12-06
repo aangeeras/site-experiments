@@ -7,6 +7,7 @@ import { addCtaToBaseline } from "@/lib/workflow/add-cta";
 import { TeardownRequestSchema, defaultRequestFor } from "@/lib/workflow/teardown/request";
 import { VOC_MAX_CHARS, vocChoiceRecord, vocConnected } from "@/lib/voc";
 import { sheetsToText, xlsxToSheets } from "@/lib/xlsx-text";
+import { findPersona } from "@/lib/workflow/personas";
 
 const Body = z
   .object({
@@ -76,8 +77,15 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (vocIn.choice === "upload" && vocText.trim().length < 20) {
     return NextResponse.json({ error: "The voice-of-customer analysis you gave is empty" }, { status: 400 });
   }
-  if (parsed.data.industry && parsed.data.industry !== icp_id) {
-    return NextResponse.json({ error: "industry must match icp_id" }, { status: 400 });
+  // After v2's reader: an industry and buyer group ("real-estate:executive"),
+  // whose icp_id is that industry's row in the older ICP table; or, from older
+  // clients, an ICP id itself.
+  const persona = findPersona(parsed.data.industry);
+  if (parsed.data.industry && !persona && parsed.data.industry !== icp_id) {
+    return NextResponse.json({ error: "industry must be an industry and buyer group, or match icp_id" }, { status: 400 });
+  }
+  if (persona && persona.industry.icp_id !== icp_id) {
+    return NextResponse.json({ error: "icp_id must be the industry's ICP" }, { status: 400 });
   }
   const voc = vocChoiceRecord({ choice: vocIn.choice, text: vocText, label: vocIn.file_name ? `Uploaded: ${vocIn.file_name}` : vocIn.choice === "upload" ? "Pasted for this run" : undefined });
   const { data: icp } = await db.from("icps").select("id").eq("id", icp_id).eq("active", true).maybeSingle();
