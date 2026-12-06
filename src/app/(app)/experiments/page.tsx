@@ -2,6 +2,7 @@ import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { createServerSupabase } from "@/lib/supabase/server";
+import { RETIRED_RUNS } from "@/lib/retired-runs";
 import { StatusBadge } from "@/components/experiment/status-badge";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,7 @@ export default async function ExperimentsPage() {
     .order("created_at", { ascending: false })
     .limit(100);
   const t = (x: string) => new Date(x).getTime();
-  const rows = (all ?? []).filter((r) => t(r.created_at) >= t(HIDE_RUNS_STARTED_BEFORE));
+  const rows = (all ?? []).filter((r) => t(r.created_at) >= t(HIDE_RUNS_STARTED_BEFORE) && !RETIRED_RUNS.has(r.id));
 
   return (
     <div>

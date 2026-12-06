@@ -6,12 +6,13 @@ import { ExperimentView } from "@/components/experiment/experiment-view";
 import { defaultRequestFor } from "@/lib/workflow/teardown/request";
 import { vocStatus } from "@/lib/voc";
 import { researchSummary } from "@/lib/workflow/research";
+import { RETIRED_RUNS } from "@/lib/retired-runs";
 
 export const dynamic = "force-dynamic";
 
 export default async function ExperimentPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
+  if (!/^[0-9a-f-]{36}$/i.test(id) || RETIRED_RUNS.has(id.toLowerCase())) notFound();
   const supabase = await createServerSupabase();
 
   const { data: exp } = await supabase.from("experiments").select("*").eq("id", id).maybeSingle();
