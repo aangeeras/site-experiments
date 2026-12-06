@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createBrowserSupabase } from "@/lib/supabase/browser";
+import { Gateway } from "@/components/gateway";
+import { BRAND_BUTTON } from "@/lib/utils";
 
 // Every teammate signs in as the same Supabase user. The "email" here
 // is just a lookup key — no emails are ever sent. Create this user once
@@ -61,48 +63,52 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-dvh items-center justify-center px-6 py-12">
-      <div className="w-full max-w-md">
+    <div
+      className="relative flex min-h-dvh items-center justify-center overflow-hidden px-6 py-12"
+      // Sarvam's homepage hero: soft indigo glows on a near-white background.
+      style={{
+        background:
+          "radial-gradient(ellipse 70% 55% at 50% 0%, #d2dff9 0%, transparent 70%), radial-gradient(ellipse 55% 60% at 12% 100%, #e8effc 0%, transparent 70%), radial-gradient(ellipse 55% 60% at 88% 100%, #e8effc 0%, transparent 70%), linear-gradient(180deg, #fafcff 0%, #fcfcfc 100%)",
+      }}
+    >
+      {/* Sarvam's gateway motif, faint, rising from the bottom. */}
+      <Gateway size={720} className="pointer-events-none absolute -bottom-[420px] left-1/2 -translate-x-1/2 opacity-40" />
+      <div className="relative w-full max-w-lg">
         <div className="mb-8 space-y-3">
-          <h1 className="font-display text-5xl sm:text-6xl leading-none">
-            site-
-            <span className="text-primary">experiments</span>
+          <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.14em] text-[#4250d5]">
+            <Gateway size={16} /> Angiras&apos;s submission for Sarvam
+          </div>
+          <h1 className="font-display text-5xl leading-[1.05] sm:text-6xl">
+            Website improvement <span className="text-[#4250d5]">agent</span>
           </h1>
-          <p className="text-sm text-muted-foreground max-w-sm">
-            Rate a page for your ICP, test an approved variant, and publish
-            labelled findings.
+          <p className="max-w-sm text-[15px] text-muted-foreground">
+            Built for Sarvam&apos;s lead-qualification page: it tears the page down against buyer research, rewrites it, checks every claim, and tests the new
+            version against the current one.
           </p>
         </div>
 
-        {/* Password-only sign-in */}
-        <div>
-          <div className="rounded-xl border border-border bg-card/60 p-8 backdrop-blur-xl">
-            <h2 className="text-2xl">Enter password</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Shared access — ask a teammate for the password.
-            </p>
+        <div className="rounded-2xl border border-[#d2dff9] bg-white/80 p-8 shadow-[0_1px_2px_rgba(16,24,40,.04),0_20px_50px_-24px_rgba(66,80,213,.35)] backdrop-blur-xl">
+          <h2 className="text-2xl">Enter the password</h2>
+          <p className="mt-1 text-sm text-muted-foreground">You&apos;ll find it in the email.</p>
 
-            <form onSubmit={onSubmit} className="mt-6 space-y-4">
-              <div className="space-y-1.5">
-                <Label htmlFor="password">Password</Label>
-                <Input
-                  id="password"
-                  type="password"
-                  required
-                  autoFocus
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  autoComplete="current-password"
-                />
-              </div>
-              <Button type="submit" className="w-full" disabled={busy}>
-                {busy ? "Signing in…" : "Sign in"}
-              </Button>
-              {err ? (
-                <div className="text-sm text-destructive">{err}</div>
-              ) : null}
-            </form>
-          </div>
+          <form onSubmit={onSubmit} className="mt-6 space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="password">Password</Label>
+              <Input
+                id="password"
+                type="password"
+                required
+                autoFocus
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+            </div>
+            <Button type="submit" className={`w-full ${BRAND_BUTTON}`} disabled={busy}>
+              {busy ? "Signing in…" : "Sign in"}
+            </Button>
+            {err ? <div className="text-sm text-destructive">{err}</div> : null}
+          </form>
         </div>
       </div>
     </div>

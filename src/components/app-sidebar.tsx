@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { FileText, FlaskConical, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { UserButton } from "@/components/user-button";
+import { Gateway } from "@/components/gateway";
 
 const nav = [
   { href: "/experiments/new", label: "New experiment", icon: Plus, exact: true },
@@ -17,8 +18,8 @@ export function AppSidebar({ email, model }: { email: string; model: string }) {
   return (
     <aside className="hidden md:flex md:w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar/60 backdrop-blur-xl">
       <div className="flex h-14 items-center px-5 border-b border-sidebar-border">
-        <span className="font-display text-lg leading-none">
-          site-experiments
+        <span className="flex items-center gap-2 font-display text-lg leading-none">
+          <Gateway size={18} /> Improvement agent
         </span>
       </div>
 

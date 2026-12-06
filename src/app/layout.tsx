@@ -12,9 +12,9 @@ import "./globals.css";
 // (400), so headings stay at the normal weight rather than a faux bold.
 
 export const metadata: Metadata = {
-  title: "Site Experiments",
+  title: "Website improvement agent",
   description:
-    "Assess a page for an ICP, test an approved variant, and publish labelled findings.",
+    "Built for Sarvam's lead-qualification page: tears the page down against buyer research, rewrites it, checks every claim, and tests the new version.",
 };
 
 export default function RootLayout({
