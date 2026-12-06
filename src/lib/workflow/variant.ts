@@ -1,13 +1,40 @@
 import * as cheerio from "cheerio";
 import type { Block } from "./blocks";
 import type { Change } from "./schemas";
+import type { Destinations } from "./destinations";
 
 // Applying a variant is deterministic: the LLM proposes block-level edits, and
 // this code applies them to the baseline HTML. No model ever writes HTML.
 
-export type AppliedChange = Change & { before: string; kind: Block["kind"] };
+/** A validated edit. `href` and `added_id` belong to an added button (add_cta). */
+export type AppliedChange = Change & {
+  before: string;
+  kind: Block["kind"];
+  href?: string;
+  added_id?: string;
+  /** Who confirmed a pending claim, and when (reviewer action, before approval). */
+  confirmed_by?: string;
+  confirmed_at?: string;
+};
 
-export function validateChanges(changes: Change[], blocks: Block[]): { ok: AppliedChange[]; rejected: Array<{ change: Change; reason: string }> } {
+/** Records each added button's id on its edit, so previews can highlight it. */
+export function withAddedIds(baselineHtml: string, changes: AppliedChange[]): AppliedChange[] {
+  const ids = addedCtaIds(baselineHtml, changes);
+  return changes.map((c, i) => (ids.has(i) ? { ...c, added_id: ids.get(i) } : c));
+}
+
+const FLAG = /\s*\[NEEDS (?:PROOF|PRODUCT CONFIRMATION):[^\]]*\]/gi;
+
+/** The text a change puts on the page: the safe text, or the pending one once a reviewer confirmed it. */
+export function liveText(c: Pick<Change, "after" | "pending_after" | "use_pending">): string {
+  return (c.use_pending && c.pending_after ? c.pending_after : c.after) ?? "";
+}
+
+export function validateChanges(
+  changes: Change[],
+  blocks: Block[],
+  destinations: Destinations = {}
+): { ok: AppliedChange[]; rejected: Array<{ change: Change; reason: string }> } {
   const byId = new Map(blocks.map((b) => [b.id, b]));
   const ok: AppliedChange[] = [];
   const rejected: Array<{ change: Change; reason: string }> = [];
@@ -18,7 +45,9 @@ export function validateChanges(changes: Change[], blocks: Block[]): { ok: Appli
       rejected.push({ change: c, reason: `unknown block ${c.block_id}` });
       continue;
     }
-    if (touched.has(`${c.op}:${c.block_id}`)) {
+    // One edit per block and kind; added buttons count per destination.
+    const key = `${c.op}:${c.block_id}${c.op === "add_cta" ? `:${c.destination ?? ""}` : ""}`;
+    if (touched.has(key)) {
       rejected.push({ change: c, reason: "duplicate edit for block" });
       continue;
     }
@@ -34,8 +63,33 @@ export function validateChanges(changes: Change[], blocks: Block[]): { ok: Appli
       rejected.push({ change: c, reason: "move_before needs a different, existing target_block_id" });
       continue;
     }
-    touched.add(`${c.op}:${c.block_id}`);
-    ok.push({ ...c, after: c.after?.trim(), before: b.text, kind: b.kind });
+    let href: string | undefined;
+    if (c.op === "add_cta") {
+      const dest = c.destination ? destinations[c.destination] : undefined;
+      if (!dest) {
+        rejected.push({ change: c, reason: `add_cta needs a destination this page has (${Object.keys(destinations).join(", ") || "none"})` });
+        continue;
+      }
+      if (!c.after?.trim()) {
+        rejected.push({ change: c, reason: "empty button label" });
+        continue;
+      }
+      href = dest.href;
+    }
+    touched.add(key);
+    // Live copy never carries review flags; a pending claim only lives in pending_after.
+    const after = c.after?.replace(FLAG, "").trim();
+    const pending = c.pending_after?.replace(FLAG, "").trim();
+    ok.push({
+      ...c,
+      after,
+      pending_after: pending && pending !== after && c.op !== "move_before" ? pending : undefined,
+      pending_claim: pending && pending !== after ? c.pending_claim : undefined,
+      use_pending: undefined,
+      before: c.op === "add_cta" ? "" : b.text,
+      kind: c.op === "add_cta" ? "cta" : b.kind,
+      ...(href ? { href } : {}),
+    });
   }
   return { ok, rejected };
 }
@@ -50,15 +104,45 @@ function movable(el: Sel): Sel {
   return el;
 }
 
-export function applyChanges(baselineHtml: string, changes: AppliedChange[]): string {
+/** The id an added button gets: above every id on the page, in order of the edits. */
+export function addedCtaIds(baselineHtml: string, changes: AppliedChange[]): Map<number, string> {
   const $ = cheerio.load(baselineHtml);
-  for (const c of changes) {
+  let max = 0;
+  $("[data-xp-id]").each((_, el) => {
+    max = Math.max(max, Number(($(el).attr("data-xp-id") ?? "").replace(/\D/g, "")) || 0);
+  });
+  const out = new Map<number, string>();
+  changes.forEach((c, i) => {
+    if (c.op === "add_cta") out.set(i, `b${++max}`);
+  });
+  return out;
+}
+
+export function applyChanges(baselineHtml: string, changes: AppliedChange[]): string {
+  const added = addedCtaIds(baselineHtml, changes);
+  const $ = cheerio.load(baselineHtml);
+  for (const [i, c] of changes.entries()) {
     const el = $(`[data-xp-id="${c.block_id}"]`).first();
     if (!el.length) continue;
+    if (c.op === "add_cta" && c.href) {
+      // A new button to an existing destination, styled like the page's own
+      // button to that place when there is one.
+      const model = $(`a[href="${c.href.replace(/"/g, '\\"')}"]`).first();
+      const btn = model.length ? model.clone() : $('<a class="btn"></a>');
+      btn.find("*").remove();
+      btn.attr("href", c.href);
+      btn.attr("data-xp-id", added.get(i)!);
+      btn.attr("data-xp-added", "1");
+      btn.attr("data-xp-changed", "1");
+      btn.removeAttr("id");
+      btn.text(liveText(c));
+      el.after(btn);
+      continue;
+    }
     if (c.op === "rewrite" || c.op === "cta") {
       // Replace text but keep the element (and its href/attributes): the CTA
       // destination never changes, which the functional check asserts.
-      el.text(c.after ?? "");
+      el.text(liveText(c));
       el.attr("data-xp-changed", "1");
     } else if (c.op === "move_before" && c.target_block_id) {
       const target = $(`[data-xp-id="${c.target_block_id}"]`).first();

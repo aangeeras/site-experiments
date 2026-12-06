@@ -18,16 +18,6 @@ const section = (tag: string) => {
   return m[0];
 };
 
-// The variant writer's rules as they were before the merge, word for word.
-const AB_RULES = [
-  "You write one A/B test variant of a web page for a specific ICP. You may ONLY:",
-  '- "rewrite": replace the text of an existing block (keep roughly similar length unless the hypothesis needs shorter copy),',
-  '- "cta": replace the label of an existing CTA block (its link destination never changes),',
-  '- "move_before": move a block (with its section) before another block to change content hierarchy.',
-  'Hard rules: preserve every supported product claim; never add numbers, customer names, certifications, guarantees, rankings or capabilities that are not already on the page; never strengthen a claim or drop qualifiers like "up to". Do not add speed, time-frame or outcome promises ("fast", "in minutes", "this quarter", "look credible") unless the page already makes them.',
-  "The ICP's pains and goals describe the READER. Use them to choose which existing claims to lead with and how to address the reader, never as new promises about what the product does. Test ONE hypothesis: every edit must serve it.",
-];
-
 describe("the agent's system prompt", () => {
   it("is generated from prompts/system/ and up to date (npm run gen:prompt)", () => {
     const built = assembleSystemPrompt((f) => readFileSync(`prompts/system/${f}`, "utf8"));
@@ -42,6 +32,8 @@ describe("the agent's system prompt", () => {
       '<uvp_positioning format="json">',
       '<reference_example source="petdoors.com, B2C">',
       "<core_principle>",
+      "<calls_to_action>",
+      "<assignment_rules>",
       "<grounding>",
       "<inputs>",
       "<phase_1_teardown>",
@@ -97,13 +89,34 @@ describe("the agent's system prompt", () => {
     expect(section("output_format")).toContain("The **Assumptions** section lists");
   });
 
-  it("keeps the A/B variant writer's rules word for word, only in that mode", () => {
+  it("A/B mode carries version B into every section, within the hard rules", () => {
     const sec = section("ab_variant_mode");
-    for (const rule of AB_RULES) {
-      expect(sec).toContain(rule);
-      expect(count(SYSTEM, rule)).toBe(1);
-    }
-    expect(sec).toContain("`task: ab_variant`");
+    for (const s of [
+      "`task: ab_variant`",
+      "You may ONLY:",
+      '"rewrite"',
+      '"cta": replace the label of an existing button. Its link destination never changes',
+      '"move_before"',
+      '"add_cta": add a button after an existing block, leading to one of the two destinations',
+      "Rework every section, not just the hero",
+      "Preserve every supported product claim, and never strengthen a claim or drop qualifiers like \"up to\".",
+      '"pending_after"',
+      "the safe text is what goes live unless they confirm",
+      "Never write a forbidden claim",
+      "One hypothesis for the whole page: version B's.",
+    ])
+      expect(sec).toContain(s);
+  });
+
+  it("states the assignment's fixed rules, the claim tiers and the CTA choices", () => {
+    const rules = section("assignment_rules");
+    for (const s of ["audience, its intended action and one testable hypothesis", "no internal analytics", "Preserve every supported product claim", "approval", "simulated"]) expect(rules).toContain(s);
+    const g = section("grounding");
+    for (const s of ["**Supported**", "**Pending**", "**Forbidden**", "people from the research presented as customers"]) expect(g).toContain(s);
+    const cta = section("calls_to_action");
+    for (const s of ["**Read on**", "**Build an agent**", "**Talk to sales**", "no other destinations", "Decide from the analysis", "a click on either action"]) expect(cta).toContain(s);
+    const p2 = section("phase_2_rebuild");
+    for (const s of ["**Version B, all industries**", "**Version C, one industry**", "previewed but not tested"]) expect(p2).toContain(s);
   });
 
   it("has one grounding block with the merged rules", () => {

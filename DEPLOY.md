@@ -13,7 +13,7 @@ The same code deploys to **Railway** (a long-running Node server) or **Cloudflar
 - **Cloudflare Workers:** Cloudflare D1 (below). No Supabase needed; sign-in is a shared team password.
 - **Railway:** Supabase.
   1. Create a Supabase project in the region closest to where you deploy.
-  2. SQL Editor → run `supabase/init.sql` once.
+  2. SQL Editor → run `supabase/init.sql` once. Re-run it after an update that adds tables (it is idempotent); on Cloudflare D1 the app adds new tables itself on first use.
   3. Authentication → Users → Add user: `team@site-experiments.local`, set a shared password, auto-confirm.
   4. Recommended: Authentication → JWT Keys → enable asymmetric signing keys. Session checks are then local, with no Auth round-trip.
 

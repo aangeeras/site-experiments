@@ -112,6 +112,12 @@ const OP_ALIASES: Record<string, string> = {
   rewrite: "rewrite", replace: "rewrite", edit: "rewrite", update: "rewrite", text: "rewrite",
   cta: "cta", cta_label: "cta", relabel: "cta", rename: "cta",
   move_before: "move_before", move: "move_before", reorder: "move_before", move_above: "move_before",
+  add_cta: "add_cta", add_button: "add_cta", new_cta: "add_cta", insert_cta: "add_cta", add: "add_cta",
+};
+const DEST = (v: unknown): "platform" | "sales" | undefined => {
+  const s = String(v ?? "").toLowerCase();
+  if (!s) return undefined;
+  return /sales|talk|contact|demo/.test(s) ? "sales" : /platform|build|agent|start/.test(s) ? "platform" : undefined;
 };
 export const ChangeSchema = z.preprocess(
   (raw) => {
@@ -125,20 +131,27 @@ export const ChangeSchema = z.preprocess(
       after: pick("after", "new_text", "replacement", "new_copy", "text", "new", "to", "copy", "value", "label", "new_label"),
       target_block_id: (pick("target_block_id", "target", "before_block_id", "before", "move_before") as string | undefined)?.replace(/^\[|\]$/g, ""),
       rationale: pick("rationale", "reason", "why", "explanation") ?? "",
+      destination: DEST(r.destination ?? r.dest ?? r.goes_to ?? r.kind),
+      pending_after: pick("pending_after", "with_claim", "after_with_claim", "pending"),
+      pending_claim: pick("pending_claim", "claim", "claim_to_confirm"),
     };
   },
   z.object({
     block_id: z.string().min(1),
-    op: z.enum(["rewrite", "move_before", "cta"]),
-    after: z.string().optional(), // new text (rewrite / cta)
+    op: z.enum(["rewrite", "move_before", "cta", "add_cta"]),
+    after: z.string().optional(), // new text (rewrite / cta / add_cta); always the safe, supported version
     target_block_id: z.string().optional(), // for move_before
     rationale: z.string(),
+    destination: z.enum(["platform", "sales"]).optional(), // for add_cta
+    pending_after: z.string().optional(), // the same text with a pending claim, used only if a reviewer confirms it
+    pending_claim: z.string().optional(), // that claim, named
+    use_pending: z.boolean().optional(), // set by the reviewer (Confirm), never by the model
   })
 );
 export type Change = z.infer<typeof ChangeSchema>;
 
 export const VariantSchema = z.object({
-  changes: z.array(ChangeSchema).min(1).max(12),
+  changes: z.array(ChangeSchema).min(1).max(80),
   summary: z.string(),
 });
 

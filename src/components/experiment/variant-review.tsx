@@ -2,20 +2,24 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Check, ExternalLink, Monitor, Smartphone, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-// Step 4's review of the A/B variant, laid out as a before/after: a summary
-// (✗ what's wrong with the current page, ✓ what the new version does), the two
-// versions side by side (or one at a time) with every change highlighted, and
-// each change listed under the page section it sits in.
+// Step 4's review, laid out as a before/after: a summary (✗ what's wrong with
+// the current page, ✓ what the new version does), the versions side by side
+// (or one at a time) with every change highlighted, each change listed under
+// the page section it sits in, and Confirm / Remove for claims that are
+// subject to approval. Version C (one industry) is a proposal, shown beside A.
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Block = { id: string; kind: string; text: string; level?: number };
-type Mode = "side" | "A" | "B";
+type Mode = "side" | "A" | "B" | "C";
+type Arm = "A" | "B" | "C";
 
 const DESKTOP = 1280;
 const MOBILE = 390;
 const PANEL_H = 900;
+const SUMMARY_MAX = 6;
 
 /** The page section a block sits in: the nearest heading above it. */
 function sectionOf(blocks: Block[], id: string): string {
@@ -25,7 +29,7 @@ function sectionOf(blocks: Block[], id: string): string {
 }
 
 /** One version of the page, rendered at a real device width and scaled to fit its panel. */
-function Panel({ src, arm, device, title }: { src: string; arm: "A" | "B"; device: "desktop" | "mobile"; title: string }) {
+function Panel({ src, arm, device, title }: { src: string; arm: Arm; device: "desktop" | "mobile"; title: string }) {
   const box = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(0);
   useEffect(() => {
@@ -36,10 +40,16 @@ function Panel({ src, arm, device, title }: { src: string; arm: "A" | "B"; devic
   }, []);
   const pageW = device === "desktop" ? DESKTOP : MOBILE;
   const scale = w ? Math.min(1, w / pageW) : 1;
+  const name = arm === "A" ? "Before" : arm === "B" ? "After" : "Version C";
   return (
     <div className="min-w-0 flex-1 overflow-hidden rounded-lg border-2 border-foreground/80">
-      <div className={cn("flex items-center justify-between gap-2 border-b-2 border-foreground/80 px-3 py-2", arm === "A" ? "bg-red-200/70" : "bg-sky-200/70")}>
-        <span className="text-base font-semibold">{arm === "A" ? "Before" : "After"}</span>
+      <div
+        className={cn(
+          "flex items-center justify-between gap-2 border-b-2 border-foreground/80 px-3 py-2",
+          arm === "A" ? "bg-red-200/70" : arm === "B" ? "bg-sky-200/70" : "bg-violet-200/70"
+        )}
+      >
+        <span className="text-base font-semibold">{name}</span>
         <span className="text-xs">{title}</span>
         <a className="inline-flex items-center gap-1 text-xs underline underline-offset-4" href={src} target="_blank" rel="noreferrer">
           Full size <ExternalLink className="h-3 w-3" />
@@ -47,7 +57,7 @@ function Panel({ src, arm, device, title }: { src: string; arm: "A" | "B"; devic
       </div>
       <div ref={box} className="overflow-hidden bg-white" style={{ height: PANEL_H }}>
         <iframe
-          title={`${arm === "A" ? "Before" : "After"}: ${title}`}
+          title={`${name}: ${title}`}
           src={src}
           sandbox="allow-popups allow-popups-to-escape-sandbox"
           className={cn("border-0 bg-white", device === "mobile" && "mx-auto block")}
@@ -63,7 +73,27 @@ function Panel({ src, arm, device, title }: { src: string; arm: "A" | "B"; devic
   );
 }
 
-export function VariantReview({ exp, rev, blocks }: { exp: Any; rev: Any; blocks: Block[] }) {
+function opLabel(c: Any): string {
+  if (c.op === "add_cta") return `Added button → ${c.destination === "sales" ? "talk to sales" : "the platform"}`;
+  return c.op === "cta" ? "Button label" : c.op === "move_before" ? "Moved section" : "Text rewrite";
+}
+
+export function VariantReview({
+  exp,
+  rev,
+  blocks,
+  editable = false,
+  busy = null,
+  onClaim,
+}: {
+  exp: Any;
+  rev: Any;
+  blocks: Block[];
+  /** Waiting for approval: pending claims can be confirmed or removed. */
+  editable?: boolean;
+  busy?: string | null;
+  onClaim?: (index: number, use: "pending" | "safe") => void;
+}) {
   const changes: Any[] = useMemo(() => rev.changes ?? [], [rev.changes]);
   const blockText = useMemo(() => new Map(blocks.map((b) => [b.id, b.text])), [blocks]);
   const groups = useMemo(() => {
@@ -77,51 +107,113 @@ export function VariantReview({ exp, rev, blocks }: { exp: Any; rev: Any; blocks
   }, [changes, blocks]);
   // Main sections: h1/h2 headings (sub-headings sit inside them).
   const sections = blocks.filter((b) => b.kind === "heading" && (b.level ?? 2) <= 2).length || 1;
+  const rework = !!exp.teardown_request?.industry && changes.length > 0 && exp.assessment?.rebuild?.status === "ok";
+  const versionC = exp.assessment?.rebuild_industry?.status === "ok" ? exp.assessment.rebuild_industry : null;
+  const pending = changes.map((c, i) => ({ c, i })).filter(({ c }) => c.pending_after);
+  const dropped: Any[] = rev.projection?.dropped_edits ?? [];
 
-  // ✗: the problem B targets and the checks it should fix; ✓: what each change does.
+  // ✗: what's wrong with the current page; ✓: what each change does.
   const fix = exp.assessment?.chosen_fix;
-  const weakChecks: Any[] = (exp.assessment?.checks ?? []).filter((c: Any) => fix?.checks?.includes(c.id) && c.score !== null && c.score < 2);
-  const before: string[] = [...(fix?.problem ? [fix.problem] : []), ...weakChecks.map((c) => `${c.item} (scored ${c.score}/2)`)];
+  const weakChecks: Any[] = (exp.assessment?.checks ?? []).filter((c: Any) =>
+    rework ? c.score !== null && c.score === 0 : fix?.checks?.includes(c.id) && c.score !== null && c.score < 2
+  );
+  const before: string[] = rework
+    ? [...(exp.assessment?.synthesis?.top_fixes ?? []).slice(0, 3).map((f: Any) => f.problem), ...weakChecks.slice(0, 3).map((c) => `${c.item} (scored 0/2)`)]
+    : [...(fix?.problem ? [fix.problem] : []), ...weakChecks.map((c) => `${c.item} (scored ${c.score}/2)`)];
   const after: string[] = changes.map((c, i) => c.rationale || `Change ${i + 1}`);
 
   const [mode, setMode] = useState<Mode>("side");
   const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
   const [anchor, setAnchor] = useState<number | null>(null);
   const top = useRef<HTMLDivElement>(null);
-  const hl = changes.map((c) => c.block_id).join(",");
-  const src = (arm: "A" | "B") => `/api/experiments/${exp.id}/preview?arm=${arm}&rev=${rev.id}&hl=${hl}${anchor ? `#xp-chg-${anchor}` : ""}`;
+  const hl = changes.map((c) => (c.op === "add_cta" && c.added_id ? c.added_id : c.block_id)).join(",");
+  const src = (arm: Arm) =>
+    arm === "C" ? `/api/experiments/${exp.id}/preview?arm=C` : `/api/experiments/${exp.id}/preview?arm=${arm}&rev=${rev.id}&hl=${hl}${anchor ? `#xp-chg-${anchor}` : ""}`;
 
   function show(n: number) {
     setAnchor(n);
+    if (mode === "C") setMode("side");
     top.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
+
+  const modes: Array<[Mode, string]> = [
+    ["side", "Side-by-side"],
+    ["A", "Before"],
+    ["B", "After"],
+    ...(versionC ? ([["C", `Version C · ${versionC.industry?.name ?? "one industry"}`]] as Array<[Mode, string]>) : []),
+  ];
 
   return (
     <div className="space-y-5">
       <p className="text-sm">
         <b>Before (A)</b> is your current page, unchanged. <b>After (B)</b> is the new version, with its {changes.length} change{changes.length === 1 ? "" : "s"} highlighted in
-        green. Once you approve, visitors see A or B at random, and the test compares how many of each click the primary CTA.{" "}
+        green. Once you approve, visitors see A or B at random, and the test compares how many of each take a next step.{" "}
         <span className="text-muted-foreground">
-          B changes {groups.length} of the page&apos;s {sections} sections on purpose: it tests one idea (the hypothesis in step 3), so a lift can be credited to that idea. The
-          rework of every section is the Rebuilt page in step 3.
+          {rework ? (
+            <>
+              B carries the rebuilt page (version B, for every industry) into the live page: it changes {groups.length} of the page&apos;s {sections} sections and is tested as
+              a whole, with one hypothesis.
+            </>
+          ) : (
+            <>
+              B changes {groups.length} of the page&apos;s {sections} sections on purpose: it tests one idea (the hypothesis in step 3), so a lift can be credited to that idea.
+            </>
+          )}
+          {versionC && <> Version C, the page for one industry, is a proposal: compare it here, but it is not in the test.</>}
         </span>
       </p>
 
+      {pending.length > 0 && (
+        <div className="space-y-2 rounded-lg border-2 border-amber-500/60 bg-amber-500/5 p-3 text-sm">
+          <div className="font-medium">Subject to approval: {pending.length} claim{pending.length === 1 ? "" : "s"} your current page doesn&apos;t back yet</div>
+          <p className="text-xs text-muted-foreground">
+            B goes live with the safe wording. Confirm a claim only if your team can stand behind it; confirmed wording goes live in B, and approval covers exactly what you confirmed.
+          </p>
+          <ul className="space-y-2">
+            {pending.map(({ c, i }) => (
+              <li key={i} className="rounded-md border border-border bg-background p-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-medium text-amber-700">Change {i + 1}</span>
+                  <b>{c.pending_claim || "claim to confirm"}</b>
+                  <span className={cn("ml-auto font-medium", c.use_pending ? "text-emerald-700" : "text-muted-foreground")}>
+                    {c.use_pending ? "Confirmed: live in B" : "Not confirmed: safe wording live"}
+                  </span>
+                </div>
+                <div className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
+                  <div className={cn("rounded border p-2", !c.use_pending ? "border-emerald-400" : "border-border opacity-60")}>
+                    <div className="mb-1 text-[11px] uppercase tracking-wide text-muted-foreground">Safe wording</div>
+                    {c.after}
+                  </div>
+                  <div className={cn("rounded border p-2", c.use_pending ? "border-emerald-400" : "border-border opacity-60")}>
+                    <div className="mb-1 text-[11px] uppercase tracking-wide text-muted-foreground">With the claim</div>
+                    {c.pending_after}
+                  </div>
+                </div>
+                {editable && onClaim && (
+                  <div className="mt-2 flex gap-2">
+                    <Button size="sm" variant={c.use_pending ? "outline" : "default"} disabled={!!busy || c.use_pending} onClick={() => onClaim(i, "pending")}>
+                      Confirm claim
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={!!busy || !c.use_pending} onClick={() => onClaim(i, "safe")}>
+                      Remove claim
+                    </Button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div ref={top} className="flex scroll-mt-4 flex-wrap items-center justify-center gap-3">
-        {(
-          [
-            ["side", "Side-by-side"],
-            ["A", "Before"],
-            ["B", "After"],
-          ] as const
-        ).map(([m, label]) => (
+        {modes.map(([m, label]) => (
           <button
             key={m}
             type="button"
             onClick={() => setMode(m)}
             className={cn(
               "rounded-lg border-2 border-foreground/80 px-5 py-2 text-sm font-semibold shadow-[3px_3px_0_0] shadow-foreground/80 active:translate-x-px active:translate-y-px",
-              mode === m ? "bg-lime-300" : "bg-background hover:bg-muted"
+              mode === m ? (m === "C" ? "bg-violet-300" : "bg-lime-300") : "bg-background hover:bg-muted"
             )}
           >
             {label}
@@ -137,41 +229,49 @@ export function VariantReview({ exp, rev, blocks }: { exp: Any; rev: Any; blocks
         </div>
       </div>
 
-      <div className={cn("grid gap-x-8 gap-y-2 text-sm", mode === "side" && "sm:grid-cols-2")}>
-        {mode !== "B" && (
-          <ul className="space-y-2">
-            {before.map((t, i) => (
-              <li key={i} className="flex items-start gap-2">
-                <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600">
-                  <X className="h-3 w-3" />
-                </span>
-                {t}
-              </li>
-            ))}
-          </ul>
-        )}
-        {mode !== "A" && (
-          <ul className="space-y-2">
-            {after.map((t, i) => (
-              <li key={i} className="flex items-start gap-2">
-                <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
-                  <Check className="h-3 w-3" />
-                </span>
-                <span>
-                  {t}{" "}
-                  <button type="button" className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground" onClick={() => show(i + 1)}>
-                    show
-                  </button>
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      {mode !== "C" ? (
+        <div className={cn("grid gap-x-8 gap-y-2 text-sm", mode === "side" && "sm:grid-cols-2")}>
+          {mode !== "B" && (
+            <ul className="space-y-2">
+              {before.map((t, i) => (
+                <li key={i} className="flex items-start gap-2">
+                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600">
+                    <X className="h-3 w-3" />
+                  </span>
+                  {t}
+                </li>
+              ))}
+            </ul>
+          )}
+          {mode !== "A" && (
+            <ul className="space-y-2">
+              {after.slice(0, SUMMARY_MAX).map((t, i) => (
+                <li key={i} className="flex items-start gap-2">
+                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+                    <Check className="h-3 w-3" />
+                  </span>
+                  <span>
+                    {t}{" "}
+                    <button type="button" className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground" onClick={() => show(i + 1)}>
+                      show
+                    </button>
+                  </span>
+                </li>
+              ))}
+              {after.length > SUMMARY_MAX && <li className="pl-7 text-xs text-muted-foreground">…and {after.length - SUMMARY_MAX} more, listed below by section.</li>}
+            </ul>
+          )}
+        </div>
+      ) : (
+        <p className="text-center text-sm text-muted-foreground">
+          {versionC?.summary?.split("\n")[0]} <span className="text-amber-700">Proposal: copy only, not designed, not in the test.</span>
+        </p>
+      )}
 
       <div className="flex gap-4">
         {mode !== "B" && <Panel key={`A-${device}-${anchor ?? 0}`} src={src("A")} arm="A" device={device} title="current page" />}
-        {mode !== "A" && <Panel key={`B-${device}-${anchor ?? 0}`} src={src("B")} arm="B" device={device} title="new version" />}
+        {(mode === "side" || mode === "B") && <Panel key={`B-${device}-${anchor ?? 0}`} src={src("B")} arm="B" device={device} title="new version (tested)" />}
+        {mode === "C" && <Panel key={`C-${device}`} src={src("C")} arm="C" device={device} title={`${versionC?.industry?.name ?? "one industry"} (proposal)`} />}
       </div>
 
       <div className="space-y-3">
@@ -186,8 +286,11 @@ export function VariantReview({ exp, rev, blocks }: { exp: Any; rev: Any; blocks
                 <li key={n} className="space-y-2 p-3 text-sm">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-700">Change {n}</span>
-                    <span>{c.op === "cta" ? "Button label" : c.op === "move_before" ? "Moved section" : "Text rewrite"}</span>
-                    <span className="font-mono">[{c.block_id}]</span>
+                    <span>{opLabel(c)}</span>
+                    <span className="font-mono">[{c.op === "add_cta" && c.added_id ? c.added_id : c.block_id}]</span>
+                    {c.pending_after && (
+                      <span className="rounded border border-amber-500/60 px-1.5 text-[10px] uppercase text-amber-700">{c.use_pending ? "claim confirmed" : "subject to approval"}</span>
+                    )}
                     <button type="button" className="ml-auto underline underline-offset-4 hover:text-foreground" onClick={() => show(n)}>
                       Show on the page
                     </button>
@@ -197,6 +300,13 @@ export function VariantReview({ exp, rev, blocks }: { exp: Any; rev: Any; blocks
                       “{(c.before || blockText.get(c.block_id) || "").slice(0, 120)}” <ArrowRight className="inline h-3.5 w-3.5" /> now sits before “
                       {(blockText.get(c.target_block_id) ?? "").slice(0, 120)}”
                     </p>
+                  ) : c.op === "add_cta" ? (
+                    <div className="rounded-md border border-emerald-400 bg-emerald-50/60 p-2">
+                      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-emerald-700">New button · B, after “{(blockText.get(c.block_id) ?? "").slice(0, 60)}”</div>
+                      <div>
+                        {c.use_pending && c.pending_after ? c.pending_after : c.after} <span className="text-xs text-muted-foreground">→ {c.href}</span>
+                      </div>
+                    </div>
                   ) : (
                     <div className="grid gap-2 sm:grid-cols-2">
                       <div className="rounded-md border border-red-300 bg-red-50/60 p-2">
@@ -205,7 +315,7 @@ export function VariantReview({ exp, rev, blocks }: { exp: Any; rev: Any; blocks
                       </div>
                       <div className="rounded-md border border-emerald-400 bg-emerald-50/60 p-2">
                         <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-emerald-700">After · B</div>
-                        <div>{c.after}</div>
+                        <div>{c.use_pending && c.pending_after ? c.pending_after : c.after}</div>
                       </div>
                     </div>
                   )}
@@ -215,6 +325,19 @@ export function VariantReview({ exp, rev, blocks }: { exp: Any; rev: Any; blocks
             </ul>
           </div>
         ))}
+        {dropped.length > 0 && (
+          <div className="rounded-lg border border-border p-3 text-sm">
+            <div className="font-medium">Left as they are: {dropped.length} edit{dropped.length === 1 ? "" : "s"} the claims check rejected</div>
+            <p className="text-xs text-muted-foreground">B keeps your current text in these places, so nothing unsupported goes live.</p>
+            <ul className="mt-2 list-disc space-y-1 pl-5 text-xs">
+              {dropped.map((d, i) => (
+                <li key={i}>
+                  [{d.block_id}] “{d.after}”
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
     </div>
   );

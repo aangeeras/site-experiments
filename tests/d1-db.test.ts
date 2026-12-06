@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -76,7 +76,8 @@ async function makeExperiment() {
 
 describe("Cloudflare D1 database (migrations + d1-db adapter)", () => {
   it("src/lib/d1-schema.ts is up to date with migrations/ (npm run gen:d1-schema)", () => {
-    const fromSql = statements(readFileSync("migrations/0001_init.sql", "utf8")).filter((s) => !/^PRAGMA\b/i.test(s));
+    const files = readdirSync("migrations").filter((f) => f.endsWith(".sql")).sort();
+    const fromSql = files.flatMap((f) => statements(readFileSync(`migrations/${f}`, "utf8"))).filter((s) => !/^PRAGMA\b/i.test(s));
     expect(D1_SCHEMA).toEqual(fromSql);
   });
 
@@ -214,5 +215,37 @@ describe("Cloudflare D1 database (migrations + d1-db adapter)", () => {
     expect(page.map((r: { id: string }) => r.id)).toEqual(["growth-insurance", "growth-real-estate"]);
     const none = await db.from("experiments").select("id").eq("id", "nope").maybeSingle();
     expect(none).toEqual({ data: null, error: null });
+  });
+
+  it("records engagement once per visitor, section and button kind, and rolls it up", async () => {
+    const { id } = await makeExperiment();
+    const row = { experiment_id: id, visitor_id: "v1", arm: "B", source: "real", kind: "click", section: 2, label: "Pricing", cta_kind: "sales" };
+    for (let i = 0; i < 2; i++) {
+      const { error } = await db.from("engagement").upsert(row, { onConflict: "experiment_id,visitor_id,kind,section,cta_kind", ignoreDuplicates: true });
+      expect(error).toBeNull();
+    }
+    await db.from("engagement").upsert({ ...row, kind: "section", cta_kind: "" }, { onConflict: "experiment_id,visitor_id,kind,section,cta_kind", ignoreDuplicates: true });
+    await db.from("engagement").upsert({ ...row, visitor_id: "v2", kind: "section", cta_kind: "" }, { onConflict: "experiment_id,visitor_id,kind,section,cta_kind", ignoreDuplicates: true });
+    const { data } = await db.from("engagement_counts").select("*").eq("experiment_id", id).in("source", ["real", "synthetic"]).order("kind");
+    expect(data.map((r: { kind: string; cta_kind: string; visitors: number }) => [r.kind, r.cta_kind, r.visitors])).toEqual([
+      ["click", "sales", 1],
+      ["section", "", 2],
+    ]);
+    const bad = await db.from("engagement").insert({ ...row, visitor_id: "v3", cta_kind: "other" });
+    expect(bad.error?.message).toMatch(/CHECK/i);
+  });
+
+  it("adds the new engagement table to a database created before it existed", async () => {
+    const raw = (proxy.env as { DB: D1 }).DB;
+    await raw.prepare("DROP VIEW IF EXISTS engagement_counts").run();
+    await raw.prepare("DROP TABLE IF EXISTS engagement").run();
+    const before = await raw.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name IN ('engagement','engagement_counts')").all<{ n: number }>();
+    expect(before.results[0].n).toBe(0);
+    await ensureSchemaForTests(raw);
+    const after = await raw.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name IN ('engagement','engagement_counts')").all<{ n: number }>();
+    expect(after.results[0].n).toBe(2);
+    // Existing data is untouched (the statements are idempotent).
+    const icps = await raw.prepare("SELECT count(*) AS n FROM icps").all<{ n: number }>();
+    expect(icps.results[0].n).toBe(6);
   });
 });

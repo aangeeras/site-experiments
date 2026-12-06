@@ -163,8 +163,10 @@ export type Teardown = {
   hypothesis: string;
   chosen_fix: Synthesis["top_fixes"][number];
   models: string[];
-  /** Phase 2. Absent on teardowns made before the rebuild existed. */
+  /** Phase 2, version B (all industries; the A/B test is built from it). Absent on teardowns made before the rebuild existed. */
   rebuild?: Rebuild;
+  /** Phase 2, version C (one industry; previewed, not tested). Absent before versions B and C existed. */
+  rebuild_industry?: Rebuild;
 };
 
 // ---- Phase 2: the rebuilt page (one call after the teardown) ----
@@ -182,8 +184,24 @@ const copyText = z
   });
 const score50 = z.coerce.number().min(0).max(50).catch(0);
 
+const ctaLead = z
+  .string()
+  .transform((s) => (/sales|talk|demo|contact/i.test(s) ? "sales" : "platform"))
+  .catch("platform");
+
 export const RebuildSchema = z.object({
   summary: text,
+  // Who this version is for, its one testable hypothesis, and its calls to action.
+  audience: text.default(""),
+  hypothesis: text.default(""),
+  cta_plan: z
+    .object({
+      lead: ctaLead,
+      platform_label: text.default(""),
+      sales_label: text.default(""),
+      placement: text.default(""),
+    })
+    .optional(),
   sections: z.array(z.object({ name: text, copy: copyText, notes: text.default("") })).min(3),
   hero: z.object({ headline: text, subhead: text.default(""), score: score50 }),
   hero_alternatives: z.array(z.object({ headline: text, subhead: text.default(""), score: score50, hypothesis: text.default("") })).default([]),
@@ -195,9 +213,14 @@ export type RebuildOutput = z.infer<typeof RebuildSchema>;
 export type Rebuild =
   | (RebuildOutput & {
       status: "ok";
+      /** Which version: B (all industries, tested) or C (one industry, a proposal). Absent on older rebuilds (= B). */
+      version?: "B" | "C";
+      industry?: { id: string; name: string };
       /** Numbers, certifications and superlatives in the copy that are not on the current page and that the model did not flag itself. */
       auto_flags: string[];
       models: string[];
       created_at: string;
+      /** Version C only: its copy scored with the same checklist as B (a projection, not evidence). */
+      projection?: import("../projection").Projection;
     })
-  | { status: "failed"; error: string; created_at: string };
+  | { status: "failed"; error: string; created_at: string; version?: "B" | "C"; industry?: { id: string; name: string } };

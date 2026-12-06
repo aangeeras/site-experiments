@@ -67,6 +67,8 @@ function Table({ head, rows }: { head: string[]; rows: React.ReactNode[][] }) {
 
 export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: string }) {
   const s = t.synthesis;
+  // With versions B and C, the test is version B as a whole (its hypothesis), not fix #1.
+  const fullRework = !!t.rebuild_industry && t.rebuild?.status === "ok" && t.hypothesis === t.rebuild.hypothesis;
   // Only on teardowns made before the rebuilt page replaced them.
   const mf = s.messaging_flow;
   const byReq = new Map<number, CheckResult[]>();
@@ -122,14 +124,14 @@ export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: s
             <li
               key={f.rank}
               title={`${f.problem}\n\nFix: ${f.fix}${f.draft_copy ? `\n\nDraft copy: ${f.draft_copy}` : ""}\n\nResolves: ${f.checks.join(", ")} (${f.pillar})`}
-              className={cn("rounded-lg border px-3 py-2 text-sm leading-5", f.rank === t.chosen_fix.rank ? "border-foreground/30 bg-muted/60" : "border-border")}
+              className={cn("rounded-lg border px-3 py-2 text-sm leading-5", !fullRework && f.rank === t.chosen_fix.rank ? "border-foreground/30 bg-muted/60" : "border-border")}
             >
               <div className="flex min-w-0 items-center gap-2">
                 <span className="min-w-0 truncate font-medium">
                   {f.rank}. {f.problem}
                 </span>
                 <span className="shrink-0 text-xs text-muted-foreground">{f.pillar}</span>
-                {f.rank === t.chosen_fix.rank && <span className="ml-auto shrink-0 text-xs text-muted-foreground">tested here</span>}
+                {!fullRework && f.rank === t.chosen_fix.rank && <span className="ml-auto shrink-0 text-xs text-muted-foreground">tested here</span>}
               </div>
               <p className="line-clamp-2">
                 {f.draft_copy ? <>“{f.draft_copy}” </> : null}
@@ -143,7 +145,7 @@ export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: s
       </div>
 
       <div className="rounded-lg border border-border p-3 text-sm">
-        <b>Hypothesis (A/B test of fix #{t.chosen_fix.rank}):</b> {t.hypothesis}
+        {fullRework ? <b>Hypothesis tested (version B, the whole reworked page):</b> : <b>Hypothesis (A/B test of fix #{t.chosen_fix.rank}):</b>} {t.hypothesis}
       </div>
 
       <RebuildView t={t} experimentId={experimentId} />

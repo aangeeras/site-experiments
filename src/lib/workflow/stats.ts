@@ -14,6 +14,12 @@ export type DecisionRule = {
   prior: "beta(1,1)";
   /** The test plan it was sized from (rules made before plans existed have none). */
   plan?: TestPlan;
+  /**
+   * The next steps that count as a conversion: a click on a button or link to
+   * either destination (build an agent, talk to sales), fixed before approval.
+   * Rules made before this have none and count only the primary CTA.
+   */
+  conversion_targets?: { platform?: string; sales?: string };
 };
 
 /**
@@ -137,6 +143,7 @@ export function makeDecisionRule(opts: {
   metric: string;
   conversion_event: string;
   plan?: Partial<TestPlan>;
+  conversion_targets?: { platform?: string; sales?: string };
 }): DecisionRule {
   const plan: TestPlan = { ...DEFAULT_PLAN, ...(opts.plan ?? {}) };
   const n = Math.ceil(plan.planned_visitors / 2);
@@ -154,6 +161,7 @@ export function makeDecisionRule(opts: {
     n_min_per_arm: n,
     prior: "beta(1,1)",
     plan,
+    ...(opts.conversion_targets ? { conversion_targets: opts.conversion_targets } : {}),
   };
 }
 

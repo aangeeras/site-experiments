@@ -154,6 +154,30 @@ create table if not exists public.events (
 );
 create index if not exists events_rollup_idx on public.events (experiment_id, source, scenario, arm, type);
 
+-- How far visitors read and where they act (secondary metrics; the verdict uses
+-- events): one row per visitor per section reached, and per button kind clicked
+-- in a section. Sections are the page's main headings, numbered top to bottom.
+create table if not exists public.engagement (
+  id            bigserial primary key,
+  experiment_id uuid not null references public.experiments(id) on delete cascade,
+  visitor_id    text not null,
+  arm           text not null check (arm in ('A','B')),
+  source        text not null check (source in ('real','synthetic','check')),
+  scenario      text,
+  kind          text not null check (kind in ('section','click')),
+  section       int  not null,
+  label         text not null default '',
+  cta_kind      text not null default '' check (cta_kind in ('','platform','sales')),
+  created_at    timestamptz not null default now(),
+  unique (experiment_id, visitor_id, kind, section, cta_kind)
+);
+create or replace view public.engagement_counts
+with (security_invoker = true) as
+select experiment_id, source, coalesce(scenario, '') as scenario, arm, kind, section, cta_kind,
+       max(label) as label, count(distinct visitor_id) as visitors
+from public.engagement
+group by experiment_id, source, coalesce(scenario, ''), arm, kind, section, cta_kind;
+
 -- Per-arm counts by source/scenario, used by the report.
 create or replace view public.experiment_counts
 with (security_invoker = true) as
@@ -277,7 +301,7 @@ do $$
 declare t text;
 begin
   foreach t in array array['icps','experiments','page_snapshots','variant_revisions',
-                           'approvals','assignments','events','decision_audits'] loop
+                           'approvals','assignments','events','decision_audits','engagement'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists "team read" on public.%I', t);
     execute format('create policy "team read" on public.%I for select to authenticated using (true)', t);
@@ -287,3 +311,5 @@ begin
 end $$;
 grant select on public.experiment_counts to authenticated, service_role;
 grant usage, select on sequence public.events_id_seq to service_role;
+grant select on public.engagement_counts to authenticated, service_role;
+grant usage, select on sequence public.engagement_id_seq to service_role;

@@ -9,7 +9,36 @@ export type AnalysisRow = {
   scenario: string | null;
   label: string;
   analysis: Analysis;
+  /** Secondary metrics (descriptive, never the verdict): next-step clicks by kind, how far visitors read, and where they clicked. */
+  engagement?: Engagement;
 };
+
+export type Engagement = {
+  clicks: Record<"A" | "B", { platform: number; sales: number }>;
+  /** Visitors who reached each main section (numbered top to bottom per version). */
+  sections: Array<{ section: number; label: Record<"A" | "B", string>; A: number; B: number }>;
+  /** Next-step clicks by the section they were made in. */
+  click_sections: Array<{ section: number; label: Record<"A" | "B", string>; A: number; B: number }>;
+};
+
+type EngagementRow = { source: string; scenario: string; arm: "A" | "B"; kind: "section" | "click"; section: number; cta_kind: string; label: string; visitors: number };
+
+function engagementFor(rows: EngagementRow[]): Engagement | undefined {
+  if (!rows.length) return undefined;
+  const clicks = { A: { platform: 0, sales: 0 }, B: { platform: 0, sales: 0 } };
+  const by = (kind: "section" | "click") => {
+    const m = new Map<number, { section: number; label: Record<"A" | "B", string>; A: number; B: number }>();
+    for (const r of rows.filter((x) => x.kind === kind)) {
+      const e = m.get(r.section) ?? { section: r.section, label: { A: "", B: "" }, A: 0, B: 0 };
+      e[r.arm] += Number(r.visitors);
+      if (r.label) e.label[r.arm] = r.label;
+      m.set(r.section, e);
+    }
+    return [...m.values()].sort((a, b) => a.section - b.section);
+  };
+  for (const r of rows) if (r.kind === "click" && (r.cta_kind === "platform" || r.cta_kind === "sales")) clicks[r.arm][r.cta_kind] += Number(r.visitors);
+  return { clicks, sections: by("section"), click_sections: by("click") };
+}
 
 export type Report = {
   experiment: {
@@ -50,6 +79,8 @@ export async function loadReport(db: SupabaseClient, id: string): Promise<Report
   }
 
   const rule = exp.decision_rule as DecisionRule;
+  const { data: eng } = await db.from("engagement_counts").select("*").eq("experiment_id", id).in("source", ["real", "synthetic"]);
+  const engRows = (eng ?? []) as EngagementRow[];
   const analyses: AnalysisRow[] = [...groups.values()].map((g) => ({
     source: g.source,
     scenario: g.scenario,
@@ -60,6 +91,7 @@ export async function loadReport(db: SupabaseClient, id: string): Promise<Report
           ? scenarioFor(g.scenario as ScenarioName, rule).label
           : `SIMULATED: ${g.scenario}`,
     analysis: analyze(g.A, g.B, rule),
+    engagement: engagementFor(engRows.filter((r) => r.source === g.source && (r.scenario || "") === (g.scenario ?? ""))),
   }));
 
   let projection: Projection | null = null;

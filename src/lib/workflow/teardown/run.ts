@@ -7,6 +7,8 @@ import { inspectPage, pageForPrompt, type InspectedPage } from "./pages";
 import { mergeChecks, rollup } from "./rollup";
 import { PassASchema, PassBSchema, PassCSchema, RebuildSchema, SynthesisSchema, type CheckResult, type PassC, type Rebuild, type RebuildOutput, type Teardown } from "./schemas";
 import { checkClaimRules } from "../claim-rules";
+import { destinationsForPrompt, type Destinations } from "../destinations";
+import { icpForPrompt, type Icp } from "../assess";
 
 // Runs the teardown (phase 1) as separate calls (A, B, C in batches,
 // synthesis), then the rebuild (phase 2). Every call gets the same system
@@ -25,6 +27,10 @@ export type TeardownInput = {
   landingForms?: InspectedPage | null;
   /** The agent's system prompt for this run (buildSystemPrompt): identical for every call. */
   system: string;
+  /** The page's two next steps (build an agent, talk to sales). */
+  destinations?: Destinations;
+  /** The industry for version C, if this experiment has one. */
+  industry?: Icp | null;
 };
 
 const CAPTURE_LIMITS = [
@@ -271,8 +277,9 @@ export function autoFlags(baselineText: string, out: RebuildOutput): string[] {
   return flags;
 }
 
-/** Phase 2: the rebuilt page, solving the teardown's findings. Throws on failure. */
-export async function runRebuild(input: TeardownInput, t: Teardown): Promise<Extract<Rebuild, { status: "ok" }>> {
+/** Phase 2: a rebuilt page (version B for all industries, or C for one), solving the teardown's findings. Throws on failure. */
+export async function runRebuild(input: TeardownInput, t: Teardown, version: "B" | "C" = "B"): Promise<Extract<Rebuild, { status: "ok" }>> {
+  if (version === "C" && !input.industry) throw new Error("No industry chosen for version C");
   const models: string[] = [];
   const request = requestForPrompt(input.targetUrl, input.request, input.audience, input.goal);
   const weak = t.checks.filter((c) => c.score !== null && c.score < 2).map((c) => `${c.id} (${c.pillar}) score ${c.score}: ${c.details} → ${c.solution}`);
@@ -285,40 +292,63 @@ Checks below 2: ${weak.join(" | ")}
 Top fixes: ${t.synthesis.top_fixes.map((f) => `${f.rank}. ${f.problem} → ${f.fix}`).join(" | ")}
 Pages reviewed: ${t.pages_reviewed.map((p) => `${p.role}: ${p.url} (${p.note})`).join("; ")}`;
 
+  const task = version === "B" ? "rebuild (B, all industries)" : `rebuild (C, ${input.industry!.name})`;
+  const who =
+    version === "B"
+      ? `VERSION B, ALL INDUSTRIES. Audience:\n${input.audience}`
+      : `VERSION C, ONE INDUSTRY: ${input.industry!.name}. Audience:\n${icpForPrompt(input.industry!)}\nThis version is a proposal, previewed but not tested.`;
   const user = `${request}
 
 ${pageContext(input, [])}
 
+${destinationsForPrompt(input.destinations ?? {})}
+
 ${findings}
 
-Now do phase 2: rebuild this page's copy, following <phase_2_rebuild> (with <uvp_method>, <editing_method> and <feature_sections>) and <grounding>. Return ONLY the rebuild JSON below, nothing else. Put each section's copy in "copy" as one string, with labelled lines (Headline:, Subhead:, Body:, Bullets:, CTA:, Proof:). Scores are out of 50.
-JSON: {"summary":"...","sections":[{"name":"Hero","copy":"Headline: ...\\nSubhead: ...\\nCTA: ...\\nProof: ...","notes":"..."}],"hero":{"headline":"...","subhead":"...","score":42},"hero_alternatives":[{"headline":"...","subhead":"...","score":40,"hypothesis":"..."}],"after_click":"...","open_flags":["[NEEDS PROOF: ...]"]}`;
+${who}
+
+Now do phase 2 for this version: rebuild this page's copy, following <phase_2_rebuild> (with <uvp_method>, <editing_method> and <feature_sections>), <calls_to_action>, <assignment_rules> and <grounding>. Return ONLY the rebuild JSON below, nothing else. Put each section's copy in "copy" as one string, with labelled lines (Headline:, Subhead:, Body:, Bullets:, CTA:, Proof:). Every CTA leads to "platform" or "sales". Scores are out of 50.
+JSON: {"summary":"...","audience":"...","hypothesis":"If we ... for ..., then ... will increase because ...","cta_plan":{"lead":"platform|sales","platform_label":"...","sales_label":"...","placement":"..."},"sections":[{"name":"Hero","copy":"Headline: ...\\nSubhead: ...\\nCTA: ...\\nProof: ...","notes":"..."}],"hero":{"headline":"...","subhead":"...","score":42},"hero_alternatives":[{"headline":"...","subhead":"...","score":40,"hypothesis":"..."}],"after_click":"...","open_flags":["[NEEDS PROOF: ...]"]}`;
 
   const { data, usage } = await jsonCall({
     schema: RebuildSchema,
     system: input.system,
-    user: `task: rebuild\n\n${user}`,
+    user: `task: ${task}\n\n${user}`,
     temperature: 0.3,
     maxTokens: 16_000,
     reasoningEffort: "medium",
   });
   models.push(usage.model);
   const baselineText = input.blocks.map((b) => b.text).join("\n");
-  return { status: "ok", ...data, auto_flags: autoFlags(baselineText, data), models, created_at: new Date().toISOString() };
+  return {
+    status: "ok",
+    ...data,
+    version,
+    ...(version === "C" ? { industry: { id: input.industry!.id, name: input.industry!.name } } : {}),
+    auto_flags: autoFlags(baselineText, data),
+    models,
+    created_at: new Date().toISOString(),
+  };
 }
 
 /** The rebuild for the workflow: never throws, and gives up after a few minutes, so it can't stop the teardown or the A/B test. */
-export async function rebuildSafely(input: TeardownInput, t: Teardown): Promise<Rebuild> {
+export async function rebuildSafely(input: TeardownInput, t: Teardown, version: "B" | "C" = "B"): Promise<Rebuild> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      runRebuild(input, t),
+      runRebuild(input, t, version),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`timed out after ${REBUILD_TIMEOUT_MS / 60_000} minutes`)), REBUILD_TIMEOUT_MS);
       }),
     ]);
   } catch (e) {
-    return { status: "failed", error: (e instanceof Error ? e.message : String(e)).slice(0, 500), created_at: new Date().toISOString() };
+    return {
+      status: "failed",
+      error: (e instanceof Error ? e.message : String(e)).slice(0, 500),
+      created_at: new Date().toISOString(),
+      version,
+      ...(version === "C" && input.industry ? { industry: { id: input.industry.id, name: input.industry.name } } : {}),
+    };
   } finally {
     if (timer) clearTimeout(timer);
   }

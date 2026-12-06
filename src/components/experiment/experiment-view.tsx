@@ -12,7 +12,8 @@ import { StagedProgress } from "./progress";
 import { VocChoiceField, VocSummary, defaultVocChoice, vocChoiceReady, type VocChoice, type VocStatusProp } from "./voc-choice";
 import { TeardownView } from "./teardown-view";
 import { VariantReview } from "./variant-review";
-import { TestPlanPanel, TestRunPanel } from "./test-plan";
+import { SimulatedMonth, TestPlanPanel, TestRunPanel } from "./test-plan";
+import { EngagementView } from "./engagement-view";
 import type { Report } from "@/lib/workflow/report";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -121,11 +122,17 @@ function WorkflowProgress({ exp, revisions }: { exp: Any; revisions: Any[] }) {
   const readsVoc = !!voc && voc.choice !== "none";
   const stages = [
     ...(readsVoc ? [{ key: "voc", label: "Reading your voice-of-customer analysis", expectedMs: 45000 }] : []),
-    { key: "assess", label: "Teardown (messaging, architecture, scored checklist), then the rebuilt page", expectedMs: 240000 },
+    {
+      key: "assess",
+      label: exp.teardown_request?.industry
+        ? "Teardown, then the rebuilt pages: B for every industry, C for one industry"
+        : "Teardown (messaging, architecture, scored checklist), then the rebuilt page",
+      expectedMs: exp.teardown_request?.industry ? 300000 : 240000,
+    },
   ];
   for (let p = 1; p <= passes; p++) {
     stages.push(
-      { key: `gen${p}`, label: p === 1 ? "Writing the variant" : `Rewrite ${p}`, expectedMs: 40000 },
+      { key: `gen${p}`, label: p === 1 ? (exp.teardown_request?.industry ? "Carrying version B into every section of the page" : "Writing the variant") : `Rewrite ${p}`, expectedMs: exp.teardown_request?.industry ? 90000 : 40000 },
       { key: `ver${p}`, label: p === 1 ? "Checking claims, the user flow and the projection" : `Re-check ${p}`, expectedMs: 60000 }
     );
   }
@@ -203,7 +210,8 @@ export function ExperimentView(props: {
 
   // ---- Step 2 state
   const ctas: Array<{ id: string; text: string; href?: string }> = exp.detected?.ctas ?? [];
-  const [icpId, setIcpId] = useState<string>(exp.icp_id ?? "");
+  // The industry for version C (an ICP id); version B is for every industry.
+  const [icpId, setIcpId] = useState<string>(exp.icp_id ?? (icps.find((i) => i.id === "growth-real-estate")?.id ?? icps[0]?.id ?? ""));
   const [ctaId, setCtaId] = useState<string>(exp.primary_cta_id ?? ctas[0]?.id ?? "");
   const [newCta, setNewCta] = useState<string>("Get started");
   const [req, setReq] = useState<Record<string, string>>(() => ({
@@ -301,7 +309,7 @@ export function ExperimentView(props: {
       </Section>
 
       {/* 2. Questions */}
-      <Section n={2} title="Which ICP, and which action?" muted={current < 1}>
+      <Section n={2} title="Who it's for, and the main button" muted={current < 1}>
         {exp.status === "needs_input" ? (
           <form
             className="space-y-5"
@@ -313,6 +321,7 @@ export function ExperimentView(props: {
                   {
                     ...(ctas.length === 0 ? { new_cta_text: newCta.trim() } : { primary_cta_id: ctaId }),
                     icp_id: icpId,
+                    industry: icpId,
                     intended_action: action,
                     voc,
                     teardown_request: {
@@ -330,25 +339,37 @@ export function ExperimentView(props: {
           >
             <VocChoiceField status={props.vocStatus ?? null} value={voc} onChange={setVoc} />
             <fieldset className="space-y-2">
-              <legend className="mb-2 text-sm font-medium">Who is this page for?</legend>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {icps.map((icp) => (
-                  <label
-                    key={icp.id}
-                    className={cn(
-                      "cursor-pointer rounded-lg border p-3 text-sm transition-colors",
-                      icpId === icp.id ? "border-foreground/40 bg-muted" : "border-border hover:bg-muted"
-                    )}
+              <legend className="mb-2 text-sm font-medium">Who are the new versions for?</legend>
+              <div className="grid gap-2 text-sm sm:grid-cols-2">
+                <div className="rounded-lg border border-border p-3">
+                  <div className="font-medium">Version B: every industry</div>
+                  <div className="mt-1 text-xs text-muted-foreground">
+                    The same page for business buyers in any industry, with a tighter product value proposition. This is the version that goes into the A/B test.
+                  </div>
+                </div>
+                <label className="space-y-1 rounded-lg border border-border p-3">
+                  <div className="font-medium">Version C: one industry</div>
+                  <select
+                    value={icpId}
+                    onChange={(e) => setIcpId(e.target.value)}
+                    aria-label="Industry for version C"
+                    className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
                   >
-                    <input type="radio" name="icp" value={icp.id} className="sr-only" checked={icpId === icp.id} onChange={() => setIcpId(icp.id)} />
-                    <div className="font-medium">{icp.name}</div>
-                    <div className="mt-1 text-xs text-muted-foreground">{icp.description}</div>
-                  </label>
-                ))}
+                    {icps.map((icp) => (
+                      <option key={icp.id} value={icp.id}>
+                        {icp.name}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="text-xs text-muted-foreground">A page for that industry&apos;s buyers, previewed as a proposal (not in the test).</div>
+                </label>
               </div>
             </fieldset>
             <fieldset className="space-y-2">
-              <legend className="mb-2 text-sm font-medium">What should they do? (this click counts as a conversion)</legend>
+              <legend className="mb-2 text-sm font-medium">Which is the page&apos;s main button? (it leads to the platform)</legend>
+              <p className="-mt-1 text-xs text-muted-foreground">
+                A click on it, or on a sales/contact button, counts as a conversion. The new versions choose which of the two leads, and their wording.
+              </p>
               {ctas.length === 0 ? (
                 <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
                   <p>
@@ -424,7 +445,16 @@ export function ExperimentView(props: {
           </form>
         ) : exp.icp_id ? (
           <p className="text-sm">
-            ICP: <b>{icps.find((i) => i.id === exp.icp_id)?.name ?? exp.icp_id}</b> · Action: <b>{exp.intended_action}</b> (block [{exp.primary_cta_id}])
+            {exp.teardown_request?.industry ? (
+              <>
+                Version B: <b>every industry</b> · Version C: <b>{icps.find((i) => i.id === exp.icp_id)?.name ?? exp.icp_id}</b>
+              </>
+            ) : (
+              <>
+                ICP: <b>{icps.find((i) => i.id === exp.icp_id)?.name ?? exp.icp_id}</b>
+              </>
+            )}{" "}
+            · Main button: <b>{exp.intended_action}</b> (block [{exp.primary_cta_id}])
           </p>
         ) : (
           <p className="text-sm text-muted-foreground">Waiting for the page to be read.</p>
@@ -522,7 +552,14 @@ export function ExperimentView(props: {
               Revision {rev.rev_no} · content hash <span className="font-mono">{rev.content_hash.slice(0, 16)}…</span>
               {rev.feedback && <> · written from reviewer feedback: “{rev.feedback}”</>}
             </div>
-            <VariantReview exp={exp} rev={rev} blocks={snap?.blocks ?? []} />
+            <VariantReview
+              exp={exp}
+              rev={rev}
+              blocks={snap?.blocks ?? []}
+              editable={exp.status === "awaiting_approval"}
+              busy={busy}
+              onClaim={(index, use) => act("claim", () => post(`/api/experiments/${exp.id}/claims`, { index, use }))}
+            />
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="rounded-lg border border-border p-3 text-sm">
@@ -696,6 +733,14 @@ export function ExperimentView(props: {
           <p className="text-sm text-muted-foreground">Computed when the variant is checked.</p>
         ) : (
           <div className="space-y-3 text-sm">
+            {exp.decision_rule && (
+              <SimulatedMonth
+                rule={exp.decision_rule}
+                projB={rev.projection}
+                projC={exp.assessment?.rebuild_industry?.status === "ok" ? exp.assessment.rebuild_industry.projection : null}
+                industry={exp.assessment?.rebuild_industry?.industry?.name ?? null}
+              />
+            )}
             {rev.projection.baseline_pct !== undefined ? (
               <>
                 <div className="flex flex-wrap items-center gap-2">
@@ -796,6 +841,10 @@ export function ExperimentView(props: {
                 </tbody>
               </table>
             </div>
+
+            {[...(realRow ? [realRow] : []), ...synthetic].map((r) => (
+              <EngagementView key={`eng-${r.source}${r.scenario}`} row={r} />
+            ))}
 
             {exp.findings ? (
               <div className="space-y-2 rounded-lg border border-border p-3">

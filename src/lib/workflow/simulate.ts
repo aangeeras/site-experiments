@@ -65,6 +65,7 @@ export async function simulateScenario(db: SupabaseClient, experimentId: string,
   // Re-running a scenario replaces its rows (idempotent).
   await db.from("events").delete().eq("experiment_id", experimentId).eq("source", "synthetic").eq("scenario", name);
   await db.from("assignments").delete().eq("experiment_id", experimentId).eq("source", "synthetic").eq("scenario", name);
+  if (rule.conversion_targets) await db.from("engagement").delete().eq("experiment_id", experimentId).eq("source", "synthetic").eq("scenario", name);
 
   // Visitors are split by the real assignment function. Conversions are then
   // allocated so each arm's observed rate equals its target rate (rounded),
@@ -75,6 +76,7 @@ export async function simulateScenario(db: SupabaseClient, experimentId: string,
   const rand = mulberry32(s.seed);
   const assignments: Array<Record<string, unknown>> = [];
   const events: Array<Record<string, unknown>> = [];
+  const engagement: Array<Record<string, unknown>> = [];
   const byArm: Record<"A" | "B", string[]> = { A: [], B: [] };
   for (let i = 0; i < s.visitors; i++) {
     const visitor_id = `syn-${name}-${i}`;
@@ -93,12 +95,49 @@ export async function simulateScenario(db: SupabaseClient, experimentId: string,
     for (const visitor_id of ids.slice(0, k)) {
       events.push({ experiment_id: experimentId, visitor_id, arm, type: "conversion", source: "synthetic", scenario: name });
     }
+    if (rule.conversion_targets) engagement.push(...syntheticEngagement(experimentId, name, arm, ids, new Set(ids.slice(0, k)), rand, s.expect));
   }
-  for (const [table, rows] of [["assignments", assignments], ["events", events]] as const) {
+  for (const [table, rows] of [["assignments", assignments], ["events", events], ["engagement", engagement]] as const) {
     for (let i = 0; i < rows.length; i += 1000) {
       const { error } = await db.from(table).insert(rows.slice(i, i + 1000));
       if (error) throw new Error(`${table} insert failed: ${error.message}`);
     }
   }
   return { scenario: name, label: s.label, visitors: s.visitors, true_rate: s.true_rate, expect: s.expect };
+}
+
+const SIM_SECTIONS = 8;
+
+/**
+ * Labelled synthetic engagement for the demo datasets (experiments that count
+ * both next steps): how far each simulated visitor reads, and where and which
+ * button each converter clicks. In the "clear" demo B holds readers a little
+ * longer and sends more of them to sales; in "inconclusive" both read alike.
+ * Illustrative only, like all synthetic data.
+ */
+function syntheticEngagement(
+  experimentId: string,
+  scenario: string,
+  arm: "A" | "B",
+  visitors: string[],
+  converters: Set<string>,
+  rand: () => number,
+  expect: string
+): Array<Record<string, unknown>> {
+  const keep = arm === "B" && expect === "ship_b" ? 0.86 : 0.8; // chance of reading on to the next section
+  const salesShare = arm === "B" && expect === "ship_b" ? 0.45 : 0.25;
+  const rows: Array<Record<string, unknown>> = [];
+  const base = { experiment_id: experimentId, arm, source: "synthetic", scenario };
+  for (const visitor_id of visitors) {
+    let reached = 0;
+    while (reached < SIM_SECTIONS && (reached === 0 || rand() < keep)) {
+      rows.push({ ...base, visitor_id, kind: "section", section: reached, label: `Section ${reached + 1} (simulated)`, cta_kind: "" });
+      reached++;
+    }
+    if (converters.has(visitor_id)) {
+      const section = Math.max(0, Math.min(reached - 1, Math.floor(rand() * reached)));
+      rows.push({ ...base, visitor_id, kind: "click", section, label: `Section ${section + 1} (simulated)`, cta_kind: rand() < salesShare ? "sales" : "platform" });
+    }
+  }
+  return rows;
 }
