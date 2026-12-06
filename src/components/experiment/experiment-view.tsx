@@ -6,7 +6,7 @@ import { Check, X, ExternalLink, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
-import { cn } from "@/lib/utils";
+import { BRAND_BUTTON, CARD, SELECTABLE, SELECTED, cn } from "@/lib/utils";
 import { StatusBadge } from "./status-badge";
 import { StagedProgress } from "./progress";
 import { VocChoiceField, VocSummary, defaultVocChoice, vocChoiceReady, type VocChoice, type VocStatusProp } from "./voc-choice";
@@ -93,9 +93,9 @@ const signed = (x: number, dp = 1) => `${x >= 0 ? "+" : ""}${(x * 100).toFixed(d
 
 function Section({ n, title, children, muted, id, attention }: { n: number; title: string; children: React.ReactNode; muted?: boolean; id?: string; attention?: boolean }) {
   return (
-    <section id={id} className={cn("scroll-mt-4 rounded-xl border border-border bg-card/50 p-5", muted && "opacity-60", attention && "border-2 border-amber-500/70 bg-amber-500/5")}>
+    <section id={id} className={cn("scroll-mt-4 rounded-2xl border border-border p-5", CARD, muted && "opacity-60", attention && "border-2 border-amber-500/70 bg-none bg-amber-500/5")}>
       <h2 className="mb-4 flex items-center gap-3 text-xl">
-        <span className="flex h-6 w-6 items-center justify-center rounded-full border border-border text-xs text-muted-foreground">{n}</span>
+        <span className="flex h-6 w-6 items-center justify-center rounded-full border border-[#d2dff9] bg-[#e8effc] text-xs text-[#4250d5]">{n}</span>
         {title}
       </h2>
       {children}
@@ -428,7 +428,7 @@ export function ExperimentView(props: {
                     key={g}
                     type="button"
                     onClick={() => setGroup(g)}
-                    className={cn("rounded-xl border p-3 text-left text-sm", group === g ? "border-foreground ring-1 ring-foreground" : "border-border hover:bg-muted")}
+                    className={cn("rounded-xl border p-3 text-left text-sm", SELECTABLE, group === g ? SELECTED : "border-border")}
                   >
                     <div className="font-semibold">
                       {GROUPS[g].name}: {INDUSTRIES.find((i) => i.id === industryId)?.titles[g].join(", ")}
@@ -462,7 +462,7 @@ export function ExperimentView(props: {
               <span className="block text-xs text-muted-foreground">For example: a product fact that isn&apos;t on the page, a claim to avoid, an upcoming launch.</span>
             </label>
 
-            <Button type="submit" disabled={(!mainCta && newCta.trim().length < 2) || !vocChoiceReady(voc) || busy === "answers"}>
+            <Button type="submit" className={BRAND_BUTTON} disabled={(!mainCta && newCta.trim().length < 2) || !vocChoiceReady(voc) || busy === "answers"}>
               {busy === "answers" ? "Starting…" : "Run the teardown"}
             </Button>
           </form>

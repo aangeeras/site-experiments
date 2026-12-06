@@ -1,35 +1,30 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Download, Play } from "lucide-react";
+import { Download, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { analyze, sampleSizePerArm, type Analysis, type DecisionRule } from "@/lib/workflow/stats";
+import { analyze, sampleSizePerArm, type Analysis, type ArmCounts, type DecisionRule } from "@/lib/workflow/stats";
 import { scenarioFor, type ScenarioName } from "@/lib/workflow/simulate";
 
 // Step 7, the simulated test: the A/B test run on pretend visitors, through the
-// same assignment, recording and decision rule as the real test link. Three
-// runs: "if our estimate is right" (After v1 at the checklist estimate, clicks
-// rolled by chance) and the two labelled examples the assignment asks for (a
-// clear win and a result too close to call, fixed so they always show that).
-// Each run is saved, labelled simulated, played back visitor by visitor, and
-// listed under the buttons. Then one download for the whole page, and the
-// approval of the winner.
+// same assignment, recording and decision rule as the real test link. As soon
+// as After v1 is approved, three runs start on their own, one after another:
+// "as good as we estimate" (clicks rolled by chance at the checklist estimate),
+// and the two labelled examples the assignment asks for (a clear win, and a
+// result too close to call, fixed so they always show that). Each run is saved
+// as labelled synthetic data and played back in its own card. Then one
+// download for the whole page, and the approval of the winner.
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const PLAY_MS = 6000;
-const STEPS = 60;
+const ORDER: ScenarioName[] = ["estimate", "clear", "inconclusive"];
+const PLAY_MS = 4000;
+const STEPS = 40;
 const pct = (x: number, d = 1) => `${(x * 100).toFixed(d)}%`;
 const num = (x: number) => x.toLocaleString("en-US");
 const times = (lift: number) => `${(Math.round((1 + lift) * 10) / 10).toString()}×`;
-
-const NAMES: Record<ScenarioName, string> = {
-  estimate: "If our estimate is right",
-  clear: "Example: a clear win",
-  inconclusive: "Example: too close to call",
-};
 
 async function post(url: string, body: unknown) {
   const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -38,74 +33,103 @@ async function post(url: string, body: unknown) {
   return json;
 }
 
-/** The verdict in words, with the numbers behind it. */
+/** The verdict in words. */
 export function verdictWords(a: Analysis, rule: DecisionRule): { title: string; tone: "win" | "lose" | "tie" | "none" } {
   switch (a.verdict) {
     case "ship_b":
       return { title: "After v1 wins", tone: "win" };
     case "keep_a":
-      return { title: "Before wins: keep your page", tone: "lose" };
+      return { title: "Before wins", tone: "lose" };
     case "inconclusive":
-      return { title: "Can't tell yet: keep your page until there's proof", tone: "tie" };
+      return { title: "Can't tell yet", tone: "tie" };
     default:
-      return { title: `Not enough visitors yet (needs ${num(rule.n_min_per_arm)} per version)`, tone: "none" };
+      return { title: `Not enough visitors yet (needs ${num(rule.n_min_per_arm)} per page)`, tone: "none" };
   }
 }
 
 function Bar({ value, of, tone }: { value: number; of: number; tone: "A" | "B" }) {
   return (
-    <div className="h-2.5 w-full rounded-full bg-muted">
-      <div className={cn("h-2.5 rounded-full", tone === "A" ? "bg-red-400" : "bg-emerald-500")} style={{ width: `${Math.min(100, (value / Math.max(1, of)) * 100)}%` }} />
+    <div className="h-2 w-full rounded-full bg-muted">
+      <div className={cn("h-2 rounded-full transition-[width] duration-100", tone === "A" ? "bg-red-400" : "bg-emerald-500")} style={{ width: `${Math.min(100, (value / Math.max(1, of)) * 100)}%` }} />
     </div>
   );
 }
 
-type Run = { name: ScenarioName; trace: string; lift: number };
+type Play = { trace: string; shown: number };
+
+function countsOf(trace: string): { A: ArmCounts; B: ArmCounts } {
+  const c = { a: 0, A: 0, b: 0, B: 0 } as Record<string, number>;
+  for (const x of trace) c[x]++;
+  return { A: { exposures: c.a + c.A, conversions: c.A }, B: { exposures: c.b + c.B, conversions: c.B } };
+}
 
 export function SimulatedTest({ exp, rev, rows, live }: { exp: Any; rev: Any; rows: Any[]; live: boolean }) {
   const router = useRouter();
   const rule = exp.decision_rule as DecisionRule;
   const estimate: number | null = rev?.projection?.relative_lift?.mid ?? null;
-  const [run, setRun] = useState<Run | null>(null);
-  const [shown, setShown] = useState(0);
+  const [plays, setPlays] = useState<Partial<Record<ScenarioName, Play>>>({});
+  const [running, setRunning] = useState<ScenarioName | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
-  useEffect(
-    () => () => {
-      if (timer.current) clearInterval(timer.current);
-    },
-    []
-  );
+  const started = useRef(false);
 
   const lifts: Record<ScenarioName, number | null> = {
     estimate,
     clear: scenarioFor("clear", rule).lift,
     inconclusive: scenarioFor("inconclusive", rule).lift,
   };
-  const rateB = (l: number | null) => (l == null ? null : rule.baseline_rate * (1 + l));
+  const saved = (name: ScenarioName) => rows.find((r) => r.source === "synthetic" && r.scenario === name);
 
-  async function start(name: ScenarioName) {
-    setErr(null);
-    setBusy(name);
-    try {
+  /** Runs one scenario on the server (saved, labelled simulated) and plays it back visitor by visitor. */
+  const play = useCallback(
+    async (name: ScenarioName) => {
+      setRunning(name);
       const r = await post(`/api/experiments/${exp.id}/simulate`, { scenario: name });
-      if (timer.current) clearInterval(timer.current);
-      setRun({ name, trace: r.trace, lift: r.lift });
-      setShown(0);
-      let k = 0;
-      timer.current = setInterval(() => {
-        k++;
-        setShown(Math.round((r.trace.length * k) / STEPS));
-        if (k >= STEPS) {
-          if (timer.current) clearInterval(timer.current);
-          router.refresh();
-        }
-      }, PLAY_MS / STEPS);
+      const trace: string = r.trace;
+      await new Promise<void>((done) => {
+        let k = 0;
+        const t = setInterval(() => {
+          k++;
+          setPlays((p) => ({ ...p, [name]: { trace, shown: Math.round((trace.length * k) / STEPS) } }));
+          if (k >= STEPS) {
+            clearInterval(t);
+            done();
+          }
+        }, PLAY_MS / STEPS);
+      });
+      setRunning(null);
+    },
+    [exp.id]
+  );
+
+  // As soon as After v1 is approved: run whatever hasn't run yet, one after another.
+  useEffect(() => {
+    if (!live || started.current) return;
+    const todo = ORDER.filter((n) => !saved(n) && (n !== "estimate" || estimate != null));
+    if (!todo.length) return;
+    started.current = true;
+    (async () => {
+      try {
+        for (const n of todo) await play(n);
+      } catch (e) {
+        setErr((e as Error).message);
+      } finally {
+        setRunning(null);
+        router.refresh();
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live]);
+
+  async function again(name: ScenarioName) {
+    setErr(null);
+    try {
+      await play(name);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
-      setBusy(null);
+      setRunning(null);
+      router.refresh();
     }
   }
 
@@ -124,169 +148,102 @@ export function SimulatedTest({ exp, rev, rows, live }: { exp: Any; rev: Any; ro
     }
   }
 
-  // The run being played back: counts so far, and the last few visitors.
-  const seen = run ? run.trace.slice(0, shown) : "";
-  const count = (c: string) => [...seen].filter((x) => x === c).length;
-  const A = { exposures: count("a") + count("A"), conversions: count("A") };
-  const B = { exposures: count("b") + count("B"), conversions: count("B") };
-  const playing = !!run && shown < run.trace.length;
-  const done = !!run && !playing;
-  const result = done ? analyze(A, B, rule) : null;
-  const feed = [...seen].map((c, i) => ({ c, i })).slice(-4).reverse();
-
-  const synthetic = rows.filter((r) => r.source === "synthetic");
   const real = rows.find((r) => r.source === "real");
   const hasWin = rows.some((r) => r.analysis.verdict === "ship_b");
   const decided = ["rolled_out", "rollout_rejected"].includes(exp.status);
 
-  return (
-    <div className="space-y-4 text-sm">
-      <div className="rounded-lg border border-border bg-muted/30 p-3">
-        <b>How it works:</b> {num(rule.n_min_per_arm * 2)} pretend visitors, half shown Before and half After v1. Each one clicks or doesn&apos;t at that page&apos;s click rate (Before{" "}
-        {pct(rule.baseline_rate, 0)}; After v1 is set by the run you pick). Then the rule you approved names a winner.
-      </div>
-
-      <div className="grid gap-2 sm:grid-cols-3">
-        {(["estimate", "clear", "inconclusive"] as const).map((name) => {
-          const b = rateB(lifts[name]);
-          const l = lifts[name];
-          return (
-            <button
-              key={name}
-              type="button"
-              disabled={!live || !!busy || playing || (name === "estimate" && estimate == null)}
-              onClick={() => start(name)}
-              className={cn(
-                "rounded-xl border p-3 text-left hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50",
-                run?.name === name ? "border-foreground ring-1 ring-foreground" : "border-border"
-              )}
-            >
-              <div className="flex items-center gap-2 font-semibold">
-                <Play className="h-3.5 w-3.5" /> {busy === name ? "Starting…" : NAMES[name]}
-              </div>
-              <div className="mt-1 text-xs text-muted-foreground">
-                {b == null || l == null
-                  ? "Needs the estimate from step 6"
-                  : name === "estimate"
-                    ? `After v1 at ${pct(b)} (${l >= 0 ? "+" : ""}${pct(l, 0)}, the estimate in step 6). Clicks roll by chance, so each run differs a little.`
-                    : `After v1 at ${pct(b)} (about ${times(l)} the clicks). An example, not a prediction: fixed so it always shows ${name === "clear" ? "a clear win" : "a result too close to call"}.`}
-              </div>
-            </button>
-          );
-        })}
-      </div>
-      {!live && <p className="text-muted-foreground">Available once you approve After v1 in step 5.</p>}
-      {err && <p className="text-destructive">{err}</p>}
-
-      {run && (
-        <div className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-4">
-          <div className="font-semibold">
-            {NAMES[run.name]}: {playing ? "running…" : "done:"} {num(A.exposures + B.exposures)} of {num(run.trace.length)} visitors
-          </div>
-          <div className="space-y-0.5 font-mono text-xs text-muted-foreground">
-            {feed.map(({ c, i }) => (
-              <div key={i}>
-                Visitor {num(i + 1)} → shown {c.toLowerCase() === "a" ? "Before" : "After v1"} → {c === "A" || c === "B" ? <b className="text-emerald-700">clicked ✓</b> : "didn't click"}
-              </div>
-            ))}
-          </div>
+  const card = (name: ScenarioName) => {
+    const l = lifts[name];
+    const b = l == null ? null : rule.baseline_rate * (1 + l);
+    const p = plays[name];
+    const s = saved(name);
+    // While playing: counts so far; after: the run's own result (fresh) or the saved one.
+    const c = p ? countsOf(p.trace.slice(0, p.shown)) : s ? { A: s.analysis.A, B: s.analysis.B } : null;
+    const playing = !!p && p.shown < p.trace.length;
+    const result: Analysis | null = p && !playing ? analyze(c!.A, c!.B, rule) : !p && s ? (s.analysis as Analysis) : null;
+    const v = result ? verdictWords(result, rule) : null;
+    const question = name === "estimate" ? "If After v1 is as good as we estimate" : name === "clear" ? "If After v1 were clearly better" : "If After v1 were only a little better";
+    const setup =
+      b == null || l == null
+        ? "Needs the estimate from step 6"
+        : name === "estimate"
+          ? `After v1 at ${pct(b)} vs Before ${pct(rule.baseline_rate)} (${l >= 0 ? "+" : ""}${pct(l, 0)}, our estimate)`
+          : `Example: After v1 at ${pct(b)} vs Before ${pct(rule.baseline_rate)} (${times(l)} the clicks)`;
+    const meaning = !result
+      ? null
+      : name === "estimate"
+        ? result.verdict === "ship_b"
+          ? "So a test this size would likely catch the gain we expect."
+          : l && l > 0
+            ? `So a ${num(rule.n_min_per_arm * 2)}-visitor test likely can't prove our estimate: it would need about ${num(sampleSizePerArm(rule.baseline_rate, l))} visitors per page.`
+            : "So we don't expect After v1 to move clicks much."
+        : name === "clear"
+          ? "This is what a clear win looks like."
+          : "This is what a result too close to call looks like.";
+    return (
+      <div
+        key={name}
+        className={cn(
+          "flex flex-col gap-2 rounded-xl border bg-gradient-to-b from-white to-[#fafcff] p-4 shadow-[0_1px_2px_rgba(16,24,40,.04),0_8px_24px_-14px_rgba(66,80,213,.18)]",
+          running === name ? "border-[#556adc]/60 ring-2 ring-[#556adc]/25" : "border-border",
+          !live && "opacity-60"
+        )}
+      >
+        <div className="font-semibold leading-snug">{question}</div>
+        <div className="text-xs text-muted-foreground">{setup}</div>
+        <div className="space-y-1.5 pt-1">
           {(["A", "B"] as const).map((arm) => {
-            const c = arm === "A" ? A : B;
+            const x = c ? c[arm] : { exposures: 0, conversions: 0 };
             return (
-              <div key={arm} className="grid grid-cols-[7rem_1fr_15rem] items-center gap-3">
-                <span>{arm === "A" ? "Before" : "After v1"}</span>
-                <Bar value={c.exposures} of={rule.n_min_per_arm} tone={arm} />
-                <span className="tabular-nums text-muted-foreground">
-                  {num(c.exposures)} visitors · <b className="text-foreground">{num(c.conversions)}</b> clicked ({c.exposures ? pct(c.conversions / c.exposures) : "–"})
-                </span>
+              <div key={arm} className="space-y-0.5">
+                <div className="flex justify-between text-xs">
+                  <span>{arm === "A" ? "Before" : "After v1"}</span>
+                  <span className="tabular-nums text-muted-foreground">
+                    {num(x.conversions)} of {num(x.exposures)} clicked{x.exposures ? ` (${pct(x.conversions / x.exposures)})` : ""}
+                  </span>
+                </div>
+                <Bar value={x.exposures} of={rule.n_min_per_arm} tone={arm} />
               </div>
             );
           })}
-          {result && (
-            <div
-              className={cn(
-                "rounded-lg border p-3",
-                result.verdict === "ship_b" ? "border-emerald-300 bg-emerald-50" : result.verdict === "keep_a" ? "border-red-300 bg-red-50" : "border-amber-300 bg-amber-50"
-              )}
-            >
-              <div className="text-base font-semibold">Result: {verdictWords(result, rule).title}.</div>
-              <p className="mt-1">
-                After v1 {pct(result.B.rate)} vs Before {pct(result.A.rate)}. Chance After v1 is truly better: {pct(result.p_b_better, 0)}; the rule you approved needs{" "}
-                {pct(rule.prob_threshold, 0)} to call a winner.
-                {result.verdict !== "ship_b" && run.lift > 0 && (
-                  <> A gain this small (+{pct(run.lift, 0)}) needs about {num(sampleSizePerArm(rule.baseline_rate, run.lift))} visitors per page to prove, not {num(rule.n_min_per_arm)}.</>
-                )}
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {run.name === "estimate"
-                  ? "Every run rolls new random visitors, so the numbers change slightly each time, the way two real weeks of traffic would."
-                  : "This example is fixed, so it shows the same outcome every time."}{" "}
-                Saved below, labelled simulated.
-              </p>
-            </div>
+        </div>
+        <div className="mt-1 min-h-[3.5rem]">
+          {playing ? (
+            <div className="text-sm text-[#4250d5]">Running… {num(c!.A.exposures + c!.B.exposures)} visitors so far</div>
+          ) : v && result ? (
+            <>
+              <div className={cn("text-base font-semibold", v.tone === "win" ? "text-emerald-700" : v.tone === "lose" ? "text-red-700" : "text-amber-700")}>{v.title}</div>
+              <div className="text-xs text-muted-foreground">
+                {pct(result.p_b_better, 0)} sure After v1 is better (the rule needs {pct(rule.prob_threshold, 0)}). {meaning}
+              </div>
+            </>
+          ) : (
+            <div className="text-sm text-muted-foreground">{live ? (running ? "Waiting its turn…" : "Not run yet") : "Runs on its own once you approve After v1."}</div>
           )}
         </div>
-      )}
+        {live && !running && result && (
+          <button type="button" onClick={() => again(name)} className="inline-flex items-center gap-1 self-start text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground">
+            <RotateCcw className="h-3 w-3" /> Run again
+          </button>
+        )}
+      </div>
+    );
+  };
 
-      {(synthetic.length > 0 || live) && (
-        <div className="space-y-2">
-          <div className="font-semibold">Results</div>
-          <table className="w-full">
-            <thead className="text-left text-xs text-muted-foreground">
-              <tr>
-                <th className="py-1 pr-3 font-medium">Run</th>
-                <th className="py-1 pr-3 font-medium">Before</th>
-                <th className="py-1 pr-3 font-medium">After v1</th>
-                <th className="py-1 font-medium">Result</th>
-              </tr>
-            </thead>
-            <tbody>
-              {synthetic.map((r) => {
-                const a = r.analysis as Analysis;
-                return (
-                  <tr key={r.scenario} className="border-t border-border align-top">
-                    <td className="py-2 pr-3">
-                      <span className="rounded border border-violet-400 px-1 text-[10px] font-semibold uppercase text-violet-600">simulated</span>{" "}
-                      {NAMES[r.scenario as ScenarioName] ?? r.scenario}
-                    </td>
-                    <td className="py-2 pr-3 tabular-nums">
-                      {pct(a.A.rate)}
-                      <div className="text-xs text-muted-foreground">
-                        {num(a.A.conversions)} of {num(a.A.exposures)}
-                      </div>
-                    </td>
-                    <td className="py-2 pr-3 tabular-nums">
-                      {pct(a.B.rate)}
-                      <div className="text-xs text-muted-foreground">
-                        {num(a.B.conversions)} of {num(a.B.exposures)}
-                      </div>
-                    </td>
-                    <td className="py-2">
-                      <b>{verdictWords(a, rule).title}</b>
-                      {a.verdict !== "insufficient_data" && (
-                        <div className="text-xs text-muted-foreground">
-                          {pct(a.p_b_better, 0)} sure After v1 is better · difference {a.diff >= 0 ? "+" : ""}
-                          {pct(a.diff)} (likely between {pct(a.ci95[0])} and {pct(a.ci95[1])})
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-              <tr className="border-t border-border">
-                <td className="py-2 pr-3">
-                  <span className="rounded border border-emerald-500 px-1 text-[10px] font-semibold uppercase text-emerald-700">real</span> Real visitors
-                </td>
-                <td colSpan={3} className="py-2 text-muted-foreground">
-                  {real && real.analysis.A.exposures + real.analysis.B.exposures > 0
-                    ? `${num(real.analysis.A.exposures + real.analysis.B.exposures)} visitors so far: ${verdictWords(real.analysis, rule).title}.`
-                    : "None yet. Only real visitors show how the page actually performs; the runs above test the test."}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      )}
+  return (
+    <div className="space-y-4 text-sm">
+      <p className="text-muted-foreground">
+        As soon as you approve After v1, the A/B test runs on {num(rule.n_min_per_arm * 2)} pretend visitors, three ways: half see Before, half see After v1, clicks are
+        counted, and the rule you approved names the winner. Same rules as the real test; made-up visitors.
+      </p>
+      <div className="grid gap-3 md:grid-cols-3">{ORDER.map(card)}</div>
+      {err && <p className="text-destructive">{err}</p>}
+      <p className="text-xs text-muted-foreground">
+        <span className="rounded border border-emerald-500 px-1 text-[10px] font-semibold uppercase text-emerald-700">real</span> Real visitors:{" "}
+        {real && real.analysis.A.exposures + real.analysis.B.exposures > 0
+          ? `${num(real.analysis.A.exposures + real.analysis.B.exposures)} so far, ${verdictWords(real.analysis, rule).title.toLowerCase()}.`
+          : "none yet. Only real visitors show how the page actually performs; the runs above test the test."}
+      </p>
 
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
         <a href={`/api/experiments/${exp.id}/export`}>
@@ -298,7 +255,7 @@ export function SimulatedTest({ exp, rev, rows, live }: { exp: Any; rev: Any; ro
           <span className="text-emerald-700">
             Approved: <b>{exp.rollout_arm === "B" ? "After v1" : "Before"}</b> is the winner on the test link. Your real website is changed separately.
           </span>
-        ) : live && hasWin && !decided ? (
+        ) : live && hasWin && !decided && !running ? (
           <>
             <Button disabled={!!busy} onClick={approveWinner}>
               {busy === "winner" ? "Approving…" : "Approve After v1 as the winner"}

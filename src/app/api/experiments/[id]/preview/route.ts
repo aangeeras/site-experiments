@@ -41,7 +41,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   const arm = armParam === "B" ? "B" : "A";
   const revisionId = url.searchParams.get("rev");
   // Blocks to outline (the variant's changes), e.g. hl=b5,b12.
-  const highlight = (url.searchParams.get("hl") ?? "").split(",").filter((b) => /^b\d+$/.test(b)).slice(0, 40);
+  const highlight = (url.searchParams.get("hl") ?? "").split(",").filter((b) => /^b\d+$/.test(b)).slice(0, 150);
   const db = createServiceSupabase();
   const { data: snap } = await db.from("page_snapshots").select("html").eq("experiment_id", id).maybeSingle();
   if (!snap) return NextResponse.json({ error: "Not found" }, { status: 404 });

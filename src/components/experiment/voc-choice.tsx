@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { AlertTriangle, ExternalLink, MessageSquareQuote, Paperclip, X } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { SELECTABLE, SELECTED, cn } from "@/lib/utils";
 import { Textarea } from "@/components/ui/textarea";
 import type { ResearchSummary } from "@/lib/workflow/research";
 
@@ -76,8 +76,9 @@ export function VocChoiceField({
   const option = (choice: VocChoice["choice"], title: string, sub: string, disabled = false) => (
     <label
       className={cn(
-        "cursor-pointer rounded-lg border p-3 text-sm transition-colors",
-        value.choice === choice ? "border-foreground/40 bg-muted" : "border-border hover:bg-muted",
+        "cursor-pointer rounded-xl border p-3 text-sm",
+        SELECTABLE,
+        value.choice === choice ? SELECTED : "border-border",
         disabled && "pointer-events-none opacity-50"
       )}
     >
@@ -103,7 +104,7 @@ export function VocChoiceField({
         {option("none", "No voice of customer", "Write from the page alone.")}
       </div>
       {connected && summary ? (
-        <div className="flex items-start gap-3 rounded-lg border border-border bg-muted/40 p-3 text-sm">
+        <div className="flex items-start gap-3 rounded-xl border border-[#d2dff9] bg-gradient-to-b from-white to-[#e8effc]/50 p-3 text-sm">
           <MessageSquareQuote className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="min-w-0 flex-1">
             <p>
