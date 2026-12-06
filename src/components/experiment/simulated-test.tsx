@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Download, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { Gateway } from "@/components/gateway";
 import { analyze, sampleSizePerArm, type Analysis, type ArmCounts, type DecisionRule } from "@/lib/workflow/stats";
 import { scenarioFor, type ScenarioName } from "@/lib/workflow/simulate";
 
@@ -209,7 +210,9 @@ export function SimulatedTest({ exp, rev, rows, live }: { exp: Any; rev: Any; ro
         </div>
         <div className="mt-1 min-h-[3.5rem]">
           {playing ? (
-            <div className="text-sm text-[#4250d5]">Running… {num(c!.A.exposures + c!.B.exposures)} visitors so far</div>
+            <div className="flex items-center gap-2 text-sm text-[#496d21]">
+              <Gateway size={18} tone="green" pulse /> Running… {num(c!.A.exposures + c!.B.exposures)} visitors so far
+            </div>
           ) : v && result ? (
             <>
               <div className={cn("text-base font-semibold", v.tone === "win" ? "text-emerald-700" : v.tone === "lose" ? "text-red-700" : "text-amber-700")}>{v.title}</div>
