@@ -203,6 +203,7 @@ Follow <ab_variant_mode> exactly: carry version ${label} into ${where}, section 
 
 ${icpForPrompt(opts.icp)}
 Main button today: ${opts.intendedAction}${opts.primaryCtaId ? ` (block [${opts.primaryCtaId}]). Never remove the section that holds it: rewrite that section instead, even where the plan says to cut it.` : ""}
+Each block keeps its job: a button stays a short button label (a "cta" edit, at most 6 words); a card title or list item stays short; a heading over customer logos stays about customers; lines inside an illustration (a sample chat, a mock form) stay as they are. Never edit the site's header, menu or announcement bar. Write a section's longer copy into that section's paragraphs, not into short slots.
 
 ${destinationsForPrompt(opts.destinations ?? {})}
 

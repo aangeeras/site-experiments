@@ -81,6 +81,22 @@ describe("cutting and adding sections", () => {
     expect(cut(s[2].heading_id!).ok).toHaveLength(1); // other sections can still go
   });
 
+  it("keeps new text fitting its slot, and leaves the site's header alone", () => {
+    const { blocks } = page();
+    const title = blocks.find((b) => b.text === "From interest to action")!;
+    const button = blocks.find((b) => b.text === "Build an agent")!;
+    const long = "Leads that wait even a few minutes turn into missed opportunities and you can lose a large share of prospects before anyone calls";
+    const v = (cs: Parameters<typeof validateChanges>[0], bs = blocks) => validateChanges(cs, bs, {});
+    expect(v([{ block_id: title.id, op: "rewrite", after: long, rationale: "" }]).rejected[0].reason).toMatch(/too long for its place/);
+    expect(v([{ block_id: title.id, op: "rewrite", after: "Turn every call into a qualified lead", rationale: "" }]).ok).toHaveLength(1);
+    expect(v([{ block_id: button.id, op: "rewrite", after: "Reach old leads", rationale: "" }]).rejected[0].reason).toMatch(/is a button/);
+    expect(v([{ block_id: button.id, op: "cta", after: "Start qualifying leads in every Indian language today", rationale: "" }]).rejected[0].reason).toMatch(/at most 6 words/);
+    expect(v([{ block_id: button.id, op: "cta", after: "Start qualifying leads", rationale: "" }]).ok).toHaveLength(1);
+    // A banner before the main heading is the site's, not the page's.
+    const banner = { ...blocks[0], id: "b0", kind: "paragraph" as const, text: "New model is live", order: -1 };
+    expect(v([{ block_id: "b0", op: "rewrite", after: "Qualify every lead", rationale: "" }], [banner, ...blocks]).rejected[0].reason).toMatch(/site's header/);
+  });
+
   it("only cuts a section from its heading", () => {
     const { blocks } = page();
     const para = blocks.find((b) => b.kind === "paragraph")!;

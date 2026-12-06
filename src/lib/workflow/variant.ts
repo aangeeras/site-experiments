@@ -54,6 +54,9 @@ export function validateChanges(
   const ok: AppliedChange[] = [];
   const rejected: Array<{ change: Change; reason: string }> = [];
   const touched = new Set<string>();
+  // The site's own header (announcement bar, menu) sits before the page's main heading: not this page's copy.
+  const h1 = blocks.find((b) => b.kind === "heading" && b.level === 1);
+  const chrome = (b: Block) => !!b.nav || (!!h1 && b.order < h1.order);
   for (const raw of changes) {
     // No research codes, block ids or [NEEDS …] tags in text visitors read.
     const c: Change = {
@@ -66,6 +69,15 @@ export function validateChanges(
     const b = byId.get(c.block_id);
     if (!b) {
       rejected.push({ change: c, reason: `unknown block ${c.block_id}` });
+      continue;
+    }
+    if (chrome(b)) {
+      rejected.push({ change: c, reason: `block ${c.block_id} is the site's header or menu, not this page's copy` });
+      continue;
+    }
+    const slot = slotProblem(c, b);
+    if (slot) {
+      rejected.push({ change: c, reason: slot });
       continue;
     }
     // One edit per block and kind; added buttons count per destination, added sections per headline.
@@ -140,6 +152,27 @@ export function validateChanges(
     });
   }
   return { ok, rejected };
+}
+
+const words = (x?: string) => (x ?? "").trim().split(/\s+/).filter(Boolean).length;
+
+/**
+ * New text must fit the slot it goes into: a button keeps a button label, and a
+ * short slot (a card title, a list item, a line inside an illustration such as
+ * a chat bubble) can't take a paragraph. Without this the writer pours section
+ * copy into whatever block is free, and the page stops reading as a page.
+ */
+export function slotProblem(c: Change, b: Block): string | null {
+  if (c.op !== "rewrite" && c.op !== "cta") return null;
+  if (b.kind === "cta" && c.op === "rewrite") return `block ${c.block_id} is a button: change its label with a "cta" edit`;
+  const longest = Math.max(words(c.after), words(c.pending_after));
+  if (b.kind === "cta" && longest > 6) return `a button label is at most 6 words (got ${longest})`;
+  const today = words(b.text);
+  if (today <= 10) {
+    const limit = Math.max(12, today * 2 + 2);
+    if (longest > limit) return `too long for its place: ${today} words today, at most ${limit} here (got ${longest})`;
+  }
+  return null;
 }
 
 /** Moving a block moves its nearest "section-ish" wrapper when the block is a
