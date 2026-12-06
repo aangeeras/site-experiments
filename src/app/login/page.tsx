@@ -82,8 +82,8 @@ export default function LoginPage() {
             Website improvement <span className="text-[#4250d5]">agent</span>
           </h1>
           <p className="max-w-md text-[15px] text-muted-foreground">
-            Built for Sarvam&apos;s lead-qualification page. The agent runs a messaging teardown against buyer research, rewrites the page, checks every claim, and
-            tests the new version against the current one.
+            Built for one page on sarvam.ai, the Lead Qualification use case under Voice Agents (sarvam.ai/voice-agents/lead-qualification). The agent runs a
+            messaging teardown of that page against buyer research, rewrites it, checks every claim, and tests the new version against the current one.
           </p>
         </div>
 
