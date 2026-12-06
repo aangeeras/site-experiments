@@ -82,9 +82,17 @@ vi.mock("@/lib/llm", () => ({
             }
           : {}),
       };
-    } else if (u.startsWith("task: card copy")) {
-      // Card copy: each bullet as a title (here, the bullet itself) with no line under it.
-      const sections = u.split(/^SECTION /m).slice(1).map((part, id) => ({ id, cards: [...part.matchAll(/^- (.*)$/gm)].map((m) => ({ title: m[1], description: "" })) }));
+    } else if (u.startsWith("task: finish copy")) {
+      // The finishing pass: here it keeps each section's words, with every bullet as a card title.
+      const sections = u
+        .split(/^SECTION /m)
+        .slice(1)
+        .map((part, id) => ({
+          id,
+          headline: part.match(/^headline: (.*)$/m)?.[1] ?? "",
+          body: part.match(/^body: (.*)$/m)?.[1] ?? "",
+          cards: [...part.matchAll(/^- (.*)$/gm)].filter((m) => m[1] !== "(none)").map((m) => ({ title: m[1], description: "" })),
+        }));
       data = { sections };
     } else if (u.startsWith("task: ab_variant (repair)")) {
       if (behaviour.repairFails) throw new Error("repair unavailable");
@@ -403,7 +411,15 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     expect(html).not.toContain("best agent in India");
     expect(html).not.toContain("NEEDS PROOF");
     expect(rev.claim_check.rules.pass).toBe(true);
-    // No model wrote B or C: the pages came from the analyses.
+    // Each section's words were finished by the rebuild method, for this version's reader, before going on the page.
+    const finish = calls.filter((c) => c.user.startsWith("task: finish copy"));
+    expect(finish.length).toBe(2); // B and C
+    expect(finish[0].user).toContain("<rebuild_steps> and <feature_sections>");
+    expect(finish[0].user).toContain("second person");
+    expect(finish.some((c) => c.user.includes("for: Business buyers in any industry"))).toBe(true);
+    expect(finish.some((c) => c.user.includes("for: Sales heads at Indian developers and brokers"))).toBe(true);
+    expect(finish[0].reasoningEffort).toBe("medium");
+    // No model wrote B or C edit by edit: the pages came from the analyses.
     expect(calls.filter((c) => c.user.startsWith("task: ab_variant\n"))).toHaveLength(0);
     expect(calls.filter((c) => c.user.startsWith("task: ab_variant (C preview)"))).toHaveLength(0);
     const { data: snapRow } = await db.from("page_snapshots").select("html").eq("experiment_id", id).single();

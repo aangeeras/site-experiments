@@ -101,54 +101,83 @@ Return JSON with 1-8 edits. Every "rewrite" and "cta" edit MUST include the full
   return { changes: ok, summary: data.summary, rejected, usage };
 }
 
-const CardSchema = z.object({
+const FinishSchema = z.object({
   sections: z
-    .array(z.object({ id: z.coerce.number(), cards: z.array(z.object({ title: z.string(), description: z.string().default("") })).default([]) }))
+    .array(
+      z.object({
+        id: z.coerce.number(),
+        headline: z.string().default(""),
+        body: z.string().default(""),
+        cards: z.array(z.object({ title: z.string(), description: z.string().default("") })).default([]),
+      })
+    )
     .default([]),
 });
 
 const isBareQuote = (b: string) => /^\s*[“"]/.test(b) && !/[”"]\s*[–—-]\s*\S/.test(b);
 
 /**
- * The analysis's bullets as card copy. On the page each bullet sits on a card
- * or step with a short title and a line under it, but the analysis often
- * writes bullets as notes or raw customer quotes. One call turns each bullet
- * into a title and one written sentence, from what the bullet says and nothing
- * else (the claims check still runs on the result). If the call fails, bare
- * quotes are dropped rather than shown as copy.
+ * The finishing pass, by the rebuild method in the system prompt: before the
+ * analysis's sections go on the page, each one's headline, body and cards are
+ * written the way <rebuild_steps> and <feature_sections> say. Buyers' words
+ * become a "you"-focused narrative (never a raw quote unless it is an
+ * attributed customer of this product); value cards are feature blocks
+ * (capability title, then the problem in reverse with its context and the
+ * benefit with the feature); anxiety cards are reassurances. Nothing new is
+ * added: the analysis decided what each section says, and the claims check
+ * runs on the result. If the pass fails, the analysis's own copy goes on,
+ * without bare quotes.
  */
-export async function cardCopy<T extends { op: string; after?: string; body?: string; bullets?: string[] }>(changes: T[], system: string): Promise<T[]> {
-  const targets = changes.map((c, i) => ({ c, i })).filter(({ c }) => c.op === "add_section" && (c.bullets?.length ?? 0) > 0);
+export async function finishSections<T extends { op: string; after?: string; body?: string; bullets?: string[]; rationale: string }>(
+  changes: T[],
+  system: string,
+  audience: string
+): Promise<T[]> {
+  const targets = changes.map((c, i) => ({ c, i })).filter(({ c }) => c.op === "add_section");
   if (!targets.length) return changes;
-  const fallback = () => changes.map((c) => (c.op === "add_section" && c.bullets ? { ...c, bullets: c.bullets.filter((b) => !isBareQuote(b)) } : c));
+  const withoutQuotes = (c: T): T => ({ ...c, bullets: c.bullets?.filter((b) => !isBareQuote(b)) });
   try {
     const { data } = await jsonCall({
-      schema: CardSchema,
+      schema: FinishSchema,
       system,
-      user: `task: card copy
-Each section below is from the rebuilt page. Its bullets go on cards: a short title, and one sentence under it. For every bullet, write the card:
-- "title": 2 to 6 words, the benefit or outcome, sentence case, no quotation marks.
-- "description": one sentence of at most 22 words that says it plainly to the buyer.
-Keep each bullet's meaning and facts. Add no fact, number, customer name or claim that the bullet doesn't have. A customer quote becomes a plain statement of what that customer got, without quotation marks, keeping the customer's name if the bullet names one. No research codes. Same number of cards as bullets, in the same order.
+      user: `task: finish copy
+These are the rebuilt page's sections, in order, as the analysis wrote them, for: ${audience || "the buyer in the research"}. Before they go on the page, finish each one's words by <rebuild_steps> and <feature_sections>:
+- Keep what each section says: its message, its order and its facts. Add no fact, number, customer name or claim that the section doesn't already have.
+- Write to the reader in the second person ("you"), about their situation (Step 3). Use the buyers' own words from the research as raw material, but never paste a buyer's quote as copy. A quote stays a quote only when the section attributes it to a named customer of this product; then keep it once, short, with the name, at the end of the body.
+- headline: the section's promise in the reader's terms, at most 12 words.
+- body: one or two plain sentences that set up the cards.
+- cards, one per bullet, same order and same count:
+  - Motivation sections: the reader's pain or desired outcome, in their words. title (2 to 6 words), description (one sentence).
+  - Value sections: a feature block. title = the capability (what the reader can now do); description = the problem in reverse with its context, then the benefit with the feature named.
+  - Anxiety sections: a reassurance. title = the worry answered; description = how, with the proof the section has.
+  - FAQ: title = the question, description = the answer.
+- No research codes, no [NEEDS …] tags, no markdown, no quotation marks around titles.
 
-${targets.map(({ c }, k) => `SECTION ${k}: ${c.after}\n${(c.bullets ?? []).map((b) => `- ${b}`).join("\n")}`).join("\n\n")}
+${targets.map(({ c }, k) => `SECTION ${k} (${c.rationale.replace(/, from the analysis$/, "")})\nheadline: ${c.after ?? ""}\nbody: ${c.body ?? ""}\nbullets:\n${(c.bullets ?? []).map((b) => `- ${b}`).join("\n") || "- (none)"}`).join("\n\n")}
 
-JSON: {"sections":[{"id":0,"cards":[{"title":"Calls while intent is fresh","description":"Every new enquiry gets a call within minutes, in the caller's language."}]}]}`,
+JSON: {"sections":[{"id":0,"headline":"…","body":"…","cards":[{"title":"…","description":"…"}]}]}`,
       temperature: 0.3,
-      maxTokens: 3000,
+      maxTokens: 6000,
+      reasoningEffort: "medium",
     });
     const out = [...changes];
     targets.forEach(({ c, i }, k) => {
-      const cards = data.sections.find((x) => x.id === k)?.cards ?? [];
-      if (cards.length !== c.bullets!.length) {
-        out[i] = { ...c, bullets: c.bullets!.filter((b) => !isBareQuote(b)) };
+      const f = data.sections.find((x) => x.id === k);
+      const n = c.bullets?.length ?? 0;
+      if (!f || f.cards.length !== n) {
+        out[i] = withoutQuotes(c);
         return;
       }
-      out[i] = { ...c, bullets: cards.map((x) => (x.description.trim() ? `${x.title.trim()} – ${x.description.trim()}` : x.title.trim())) };
+      out[i] = {
+        ...c,
+        after: f.headline.trim() || c.after,
+        body: f.body.trim() || c.body,
+        bullets: f.cards.map((x) => (x.description.trim() ? `${x.title.trim()} – ${x.description.trim()}` : x.title.trim())),
+      };
     });
     return out;
   } catch {
-    return fallback();
+    return changes.map((c) => (c.op === "add_section" ? withoutQuotes(c) : c));
   }
 }
 
@@ -354,7 +383,11 @@ function gapText(g: ReturnType<typeof coverageGaps>, byKey: Map<string, PageSect
  */
 async function reworkVariant(opts: ReworkOpts): Promise<{ changes: AppliedChange[]; summary: string; rejected: unknown[]; usage: LlmUsage; coverage_gaps: string[] }> {
   if (!opts.feedback) {
-    const composed = await cardCopy(composeFromRebuild({ blocks: opts.blocks, rebuild: opts.versionB, destinations: opts.destinations ?? {}, primaryCtaId: opts.primaryCtaId }), opts.system);
+    const composed = await finishSections(
+      composeFromRebuild({ blocks: opts.blocks, rebuild: opts.versionB, destinations: opts.destinations ?? {}, primaryCtaId: opts.primaryCtaId }),
+      opts.system,
+      opts.versionB.audience
+    );
     if (composed.length) {
       const { ok, rejected } = validateChanges(composed, opts.blocks, opts.destinations, guardOf(opts));
       return {
