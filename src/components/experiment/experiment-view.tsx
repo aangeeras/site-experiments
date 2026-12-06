@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, X, ExternalLink, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { StatusBadge } from "./status-badge";
 import { StagedProgress } from "./progress";
 import { VocChoiceField, VocSummary, defaultVocChoice, vocChoiceReady, type VocChoice, type VocStatusProp } from "./voc-choice";
 import { TeardownView } from "./teardown-view";
+import { VariantReview } from "./variant-review";
 import type { Report } from "@/lib/workflow/report";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -52,9 +53,9 @@ function stepIndex(status: string): number {
 const pct = (x: number | null | undefined, dp = 1) => (x == null ? "–" : `${(x * 100).toFixed(dp)}%`);
 const signed = (x: number, dp = 1) => `${x >= 0 ? "+" : ""}${(x * 100).toFixed(dp)}%`;
 
-function Section({ n, title, children, muted }: { n: number; title: string; children: React.ReactNode; muted?: boolean }) {
+function Section({ n, title, children, muted, id, attention }: { n: number; title: string; children: React.ReactNode; muted?: boolean; id?: string; attention?: boolean }) {
   return (
-    <section className={cn("rounded-xl border border-border bg-card/50 p-5", muted && "opacity-60")}>
+    <section id={id} className={cn("scroll-mt-4 rounded-xl border border-border bg-card/50 p-5", muted && "opacity-60", attention && "border-2 border-amber-500/70 bg-amber-500/5")}>
       <h2 className="mb-4 flex items-center gap-3 text-xl">
         <span className="flex h-6 w-6 items-center justify-center rounded-full border border-border text-xs text-muted-foreground">{n}</span>
         {title}
@@ -221,7 +222,6 @@ export function ExperimentView(props: {
   const [voc, setVoc] = useState<VocChoice>(() => defaultVocChoice(props.vocStatus ?? null));
   const [rolloutArm, setRolloutArm] = useState<"A" | "B">("B");
 
-  const blockText = useMemo(() => new Map<string, string>((snap?.blocks ?? []).map((b: Any) => [b.id, b.text])), [snap]);
   const a = exp.assessment;
   const realRow = report?.analyses.find((r) => r.source === "real");
   const synthetic = report?.analyses.filter((r) => r.source === "synthetic") ?? [];
@@ -261,6 +261,21 @@ export function ExperimentView(props: {
           </div>
         )}
         {err && <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{err}</div>}
+        {exp.status === "awaiting_approval" && rev && (
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border-2 border-amber-500/70 bg-amber-500/10 px-4 py-3 text-sm">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+            <span className="flex-1">
+              <b>Your approval is needed.</b> The new version (B) is ready: review its {rev.changes?.length ?? 0} change{rev.changes?.length === 1 ? "" : "s"} against your current page (A), then
+              approve it to start the test, or ask for a revision.
+            </span>
+            <a href="#variant" className="rounded-md border border-border bg-background px-3 py-1.5 hover:bg-muted">
+              Review the changes
+            </a>
+            <a href="#approval" className="rounded-md bg-foreground px-3 py-1.5 text-background hover:opacity-90">
+              Go to approval
+            </a>
+          </div>
+        )}
       </div>
 
       {/* 1. Input */}
@@ -497,7 +512,7 @@ export function ExperimentView(props: {
       </Section>
 
       {/* 4. Variant */}
-      <Section n={4} title="Variant, diff and checks" muted={!rev}>
+      <Section n={4} title="The new version (B): what changes, and the checks" muted={!rev} id="variant">
         {!rev ? (
           <p className="text-sm text-muted-foreground">{["generating", "verifying"].includes(exp.status) ? "Writing and checking the variant…" : "No variant yet."}</p>
         ) : (
@@ -506,50 +521,7 @@ export function ExperimentView(props: {
               Revision {rev.rev_no} · content hash <span className="font-mono">{rev.content_hash.slice(0, 16)}…</span>
               {rev.feedback && <> · written from reviewer feedback: “{rev.feedback}”</>}
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="text-left text-xs text-muted-foreground">
-                  <tr>
-                    <th className="py-1 pr-3">Block</th>
-                    <th className="py-1 pr-3">Before (A)</th>
-                    <th className="py-1 pr-3">After (B)</th>
-                    <th className="py-1">Why</th>
-                  </tr>
-                </thead>
-                <tbody className="align-top">
-                  {rev.changes.map((c: Any, i: number) => (
-                    <tr key={i} className="border-t border-border">
-                      <td className="py-2 pr-3 font-mono text-xs">
-                        [{c.block_id}] {c.op}
-                      </td>
-                      <td className="py-2 pr-3 text-muted-foreground line-through decoration-destructive/50">{c.before}</td>
-                      <td className="py-2 pr-3">
-                        {c.op === "move_before" ? <i>moved before [{c.target_block_id}] “{blockText.get(c.target_block_id)?.slice(0, 60)}”</i> : c.after}
-                      </td>
-                      <td className="py-2 text-xs text-muted-foreground">{c.rationale}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {(["A", "B"] as const).map((arm) => (
-                <div key={arm} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>{arm === "A" ? "A · baseline" : "B · variant"}</span>
-                    <a className="inline-flex items-center gap-1 text-primary hover:underline" href={`/api/experiments/${exp.id}/preview?arm=${arm}&rev=${rev.id}`} target="_blank" rel="noreferrer">
-                      open <ExternalLink className="h-3 w-3" />
-                    </a>
-                  </div>
-                  <iframe
-                    title={`Preview arm ${arm}`}
-                    src={`/api/experiments/${exp.id}/preview?arm=${arm}&rev=${rev.id}`}
-                    sandbox="allow-popups allow-popups-to-escape-sandbox"
-                    className="h-80 w-full rounded border border-border bg-white"
-                  />
-                </div>
-              ))}
-            </div>
+            <VariantReview exp={exp} rev={rev} blocks={snap?.blocks ?? []} />
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="rounded-lg border border-border p-3 text-sm">
@@ -624,7 +596,13 @@ export function ExperimentView(props: {
       </Section>
 
       {/* 5. Approval */}
-      <Section n={5} title="Human approval" muted={current < 4}>
+      <Section
+        n={5}
+        title={exp.status === "awaiting_approval" && rev ? "Your approval is needed" : "Human approval"}
+        muted={current < 4}
+        id="approval"
+        attention={exp.status === "awaiting_approval" && !!rev}
+      >
         {exp.status === "awaiting_approval" && rev ? (
           <div className="space-y-3">
             {rev.claim_check?.final !== "yes" && (
@@ -638,6 +616,10 @@ export function ExperimentView(props: {
                 The functional check failed, so the database will refuse activation. Request a revision.
               </div>
             )}
+            <p className="text-sm">
+              Approving starts the A/B test: visitors see A (your current page) or B (the new version in step 4) at random. Not happy with B? Write what to change and
+              click <b>Request revision</b>, and a new B is written from your note.
+            </p>
             <Textarea placeholder="Note (required for a revision request)" value={note} onChange={(e) => setNote(e.target.value)} rows={3} />
             <div className="flex flex-wrap gap-2">
               <Button

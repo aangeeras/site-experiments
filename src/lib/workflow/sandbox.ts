@@ -18,6 +18,8 @@ export function renderArm(opts: {
   track: boolean;
   label?: string;
   nonce?: string;
+  /** Reviewer previews only: outline these blocks and give them anchors #xp-chg-1, #xp-chg-2… */
+  highlight?: string[];
 }): string {
   const $ = cheerio.load(opts.html);
   $("head").append(
@@ -29,6 +31,17 @@ export function renderArm(opts: {
     const base = $("head base").first();
     if (base.length) base.attr("target", "_blank");
     else $("head").prepend('<base target="_blank">');
+  }
+  if (!opts.track && opts.highlight?.length) {
+    const sel = opts.highlight.map((id) => `[data-xp-id="${id}"]`).join(",");
+    $("head").append(
+      `<style data-xp-highlight>${sel}{outline:3px solid #f59e0b!important;outline-offset:4px;border-radius:4px;background-color:rgba(245,158,11,.10)!important;scroll-margin-top:160px}</style>`
+    );
+    opts.highlight.forEach((id, i) => {
+      const el = $(`[data-xp-id="${id}"]`).first();
+      if (el.length && !el.attr("id")) el.attr("id", `xp-chg-${i + 1}`);
+      else if (el.length) el.before(`<span id="xp-chg-${i + 1}" style="display:block;scroll-margin-top:160px"></span>`);
+    });
   }
   if (opts.label) {
     $("body").prepend(
