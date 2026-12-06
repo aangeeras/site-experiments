@@ -517,6 +517,15 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     expect(c.A.platform + c.A.sales).toBe(clear.analysis.A.conversions);
     expect(c.B.platform + c.B.sales).toBe(clear.analysis.B.conversions);
     expect(clear.engagement!.sections[0].A).toBe(clear.analysis.A.exposures); // everyone sees the first section
+
+    // "Download report": the whole page in one file, simulated and real kept apart.
+    const exportRoute = await import("@/app/api/experiments/[id]/export/route");
+    const res = await exportRoute.GET(new Request("http://t/e"), { params: Promise.resolve({ id }) });
+    expect(res.headers.get("content-disposition")).toMatch(/attachment; filename="experiment-/);
+    const md = await res.text();
+    for (const h of ["## 3. Before and after", "### After v1 · for all industries", "## 4. Teardown of your page today", "## 5. Approval", "## 6. What we expect", "## 7. Simulated test"]) expect(md).toContain(h);
+    expect(md).toContain("| SIMULATED · Example: a clear win |");
+    expect(md).toMatch(/\| REAL visitors \| 0\.00% \(0\/3\) \| 33\.33% \(1\/3\)/);
   }, 90_000);
 
   it("when no safe wording comes back, a claim stays pending with today's text live, and B is never reverted wholesale", async () => {
