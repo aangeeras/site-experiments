@@ -12,7 +12,10 @@ import { StagedProgress } from "./progress";
 import { VocChoiceField, VocSummary, defaultVocChoice, vocChoiceReady, type VocChoice, type VocStatusProp } from "./voc-choice";
 import { TeardownView } from "./teardown-view";
 import { VariantReview } from "./variant-review";
-import { SimulatedMonth, TestPlanPanel, TestRunPanel } from "./test-plan";
+import { DetectionNote, PracticeRun, SimulatedMonth, TestPlanPanel, TestRunPanel } from "./test-plan";
+import { BeforeAfter } from "./before-after";
+import { ApprovalPanel } from "./approval-panel";
+import { scenarioFor } from "@/lib/workflow/simulate";
 import { EngagementView } from "./engagement-view";
 import type { Report } from "@/lib/workflow/report";
 
@@ -30,6 +33,47 @@ const STEPS = [
   { key: "projection", label: "Projection" },
   { key: "findings", label: "Findings" },
 ] as const;
+
+// Experiments with After v1 (all industries, tested) and After v2 (one persona, a proposal).
+const STEPS_TWO = [
+  { key: "input", label: "Input" },
+  { key: "questions", label: "Who it's for" },
+  { key: "rating", label: "Teardown" },
+  { key: "variant", label: "Before & after" },
+  { key: "approval", label: "Approval" },
+  { key: "expect", label: "What we expect" },
+  { key: "sim", label: "Simulated test" },
+  { key: "findings", label: "Findings" },
+  { key: "real", label: "Real people (optional)" },
+] as const;
+
+function stepIndexTwo(status: string): number {
+  switch (status) {
+    case "capturing":
+      return 0;
+    case "needs_input":
+      return 1;
+    case "assessing":
+      return 2;
+    case "generating":
+    case "verifying":
+      return 3;
+    case "awaiting_approval":
+    case "rejected":
+      return 4;
+    case "active":
+      return 6;
+    default:
+      return 7;
+  }
+}
+
+const VERDICT_WORDS: Record<string, string> = {
+  ship_b: "After v1 wins",
+  keep_a: "Before wins",
+  inconclusive: "Can't tell yet",
+  insufficient_data: "Not enough visitors yet",
+};
 
 function stepIndex(status: string): number {
   switch (status) {
@@ -186,7 +230,12 @@ export function ExperimentView(props: {
   const [err, setErr] = useState<string | null>(null);
   const rev = revisions.find((r) => r.id === exp.current_revision_id) ?? null;
   const working = WORKING.includes(exp.status) || !!exp.pending_step;
-  const current = stepIndex(exp.status);
+  // Before / After v1 / After v2 layout; older experiments keep the original steps.
+  const twoVersions = exp.assessment?.version === 1 && !!exp.teardown_request?.industry;
+  const steps: ReadonlyArray<{ key: string; label: string }> = twoVersions ? STEPS_TWO : STEPS;
+  const current = twoVersions ? stepIndexTwo(exp.status) : stepIndex(exp.status);
+  const live = ["active", "completed", "rollout_pending", "rolled_out", "rollout_rejected"].includes(exp.status);
+  const [copied, setCopied] = useState(false);
 
   // Poll while a step is running.
   useEffect(() => {
@@ -244,7 +293,7 @@ export function ExperimentView(props: {
           <StatusBadge status={exp.status} />
         </div>
         <ol className="flex flex-wrap gap-1.5 text-xs">
-          {STEPS.map((s, i) => (
+          {steps.map((s, i) => (
             <li
               key={s.key}
               className={cn(
@@ -274,11 +323,19 @@ export function ExperimentView(props: {
           <div className="flex flex-wrap items-center gap-3 rounded-lg border-2 border-amber-500/70 bg-amber-500/10 px-4 py-3 text-sm">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
             <span className="flex-1">
-              <b>Your approval is needed.</b> The new version (B) is ready: review its {rev.changes?.length ?? 0} change{rev.changes?.length === 1 ? "" : "s"} against your current page (A), then
-              approve it to start the test, or ask for a revision.
+              {twoVersions ? (
+                <>
+                  <b>Your approval is needed.</b> After v1 is ready: compare it with your page in step 4, then approve it in step 5 (one click), or ask for changes.
+                </>
+              ) : (
+                <>
+                  <b>Your approval is needed.</b> The new version (B) is ready: review its {rev.changes?.length ?? 0} change{rev.changes?.length === 1 ? "" : "s"} against your current page (A),
+                  then approve it to start the test, or ask for a revision.
+                </>
+              )}
             </span>
             <a href="#variant" className="rounded-md border border-border bg-background px-3 py-1.5 hover:bg-muted">
-              Review the changes
+              {twoVersions ? "Compare in step 4" : "Review the changes"}
             </a>
             <a href="#approval" className="rounded-md bg-foreground px-3 py-1.5 text-background hover:opacity-90">
               Go to approval
@@ -462,13 +519,13 @@ export function ExperimentView(props: {
       </Section>
 
       {/* 3. Rating */}
-      <Section n={3} title={a?.version === 1 || !a ? "Conversion copy teardown" : "Rating and suggested improvements"} muted={!a}>
+      <Section n={3} title={twoVersions ? "Teardown of your page today" : a?.version === 1 || !a ? "Conversion copy teardown" : "Rating and suggested improvements"} muted={!a}>
         {!a ? (
           <p className="text-sm text-muted-foreground">{exp.status === "assessing" ? "Running the teardown…" : "Not run yet."}</p>
         ) : a.version === 1 ? (
           <div className="space-y-4">
             <VocSummary voc={exp.teardown_request?.voc} />
-            <TeardownView t={a} experimentId={exp.id} />
+            <TeardownView t={a} experimentId={exp.id} compact={twoVersions} />
           </div>
         ) : (
           <div className="space-y-5">
@@ -542,6 +599,332 @@ export function ExperimentView(props: {
         )}
       </Section>
 
+      {twoVersions ? (
+        <>
+          {/* 4. Before and after */}
+          <Section n={4} title="Before and after" muted={!rev} id="variant">
+            {!rev ? (
+              <p className="text-sm text-muted-foreground">
+                {["assessing", "generating", "verifying"].includes(exp.status) ? "Writing the new versions (After v1 and After v2)…" : "Not run yet."}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-sm text-muted-foreground">Two new versions of your page, scored with the same checklist as the teardown.</p>
+                <BeforeAfter exp={exp} rev={rev} blocks={snap?.blocks ?? []} />
+              </div>
+            )}
+          </Section>
+
+          {/* 5. Approval */}
+          <Section n={5} title="Your approval" muted={current < 4} id="approval" attention={exp.status === "awaiting_approval" && !!rev}>
+            <ApprovalPanel
+              exp={exp}
+              rev={rev}
+              busy={busy}
+              approvals={approvals}
+              revisions={revisions}
+              onClaim={(index, use) => act("claim", () => post(`/api/experiments/${exp.id}/claims`, { index, use }))}
+              onAll={(use) => act("claim", () => post(`/api/experiments/${exp.id}/claims`, { all: true, use }))}
+              onDecide={(action, n) =>
+                act(action, () =>
+                  post(`/api/experiments/${exp.id}/decision`, action === "revise" ? { action, content_hash: rev.content_hash, note: n } : { action, content_hash: rev.content_hash, note: n || undefined })
+                )
+              }
+              jev={rev?.claim_check?.jev ? <JevBadge jev={rev.claim_check.jev} /> : null}
+              planPanel={
+                exp.decision_rule && rev ? (
+                  <details className="rounded-lg border border-border">
+                    <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">Test plan and decision rule (fixed when you approve)</summary>
+                    <div className="border-t border-border p-3">
+                      <TestPlanPanel
+                        key={JSON.stringify(exp.decision_rule)}
+                        exp={exp}
+                        editable={exp.status === "awaiting_approval"}
+                        onSave={(plan) => act("plan", () => post(`/api/experiments/${exp.id}/plan`, plan))}
+                      />
+                    </div>
+                  </details>
+                ) : null
+              }
+            />
+          </Section>
+
+          {/* 6. What we expect */}
+          <Section n={6} title="What we expect" muted={!rev?.projection?.relative_lift}>
+            {!rev?.projection?.relative_lift || !exp.decision_rule ? (
+              <p className="text-sm text-muted-foreground">Estimated once After v1 is checked.</p>
+            ) : (
+              <div className="space-y-3 text-sm">
+                <p className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                  <Label tone="projection">estimate, not data</Label> A guess from the checklist scores in step 4, before any test.
+                </p>
+                <SimulatedMonth
+                  plain
+                  rule={exp.decision_rule}
+                  projB={rev.projection}
+                  projC={exp.assessment?.rebuild_industry?.status === "ok" ? exp.assessment.rebuild_industry.projection : null}
+                  industry={exp.assessment?.rebuild_industry?.industry?.name ?? null}
+                />
+                {rev.projection.baseline_pct !== undefined && (
+                  <details className="rounded-lg border border-border">
+                    <summary className="cursor-pointer select-none px-3 py-2 font-medium">How this estimate is made</summary>
+                    <p className="border-t border-border p-3 text-muted-foreground">
+                      After v1&apos;s copy was re-scored with the same checklist as the teardown ({rev.projection.baseline_pct}% → {rev.projection.variant_pct}%, {rev.projection.delta_pts >= 0 ? "+" : ""}
+                      {rev.projection.delta_pts} points), and each 10 points is assumed to move clicks by {pct(rev.projection.assumptions.lift_per_10pts, 0)}, ±
+                      {pct(rev.projection.assumptions.uncertainty, 0)}, capped at ±{pct(rev.projection.assumptions.cap, 0)}. Before&apos;s {pct(rev.projection.projected_rate.baseline)} is the rate
+                      you set in the test plan. It inherits the scoring model&apos;s biases; only a test shows the real effect.
+                    </p>
+                  </details>
+                )}
+              </div>
+            )}
+          </Section>
+
+          {/* 7. Simulated test */}
+          <Section n={7} title="Simulated test" muted={!exp.decision_rule}>
+            {!exp.decision_rule ? (
+              <p className="text-sm text-muted-foreground">Available once After v1 is ready.</p>
+            ) : (
+              <div className="space-y-3 text-sm">
+                <p className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                  <Label tone="synthetic">simulated</Label> Watch the A/B test run on simulated visitors, to see how it behaves and what the decision rule would say. Nothing here is real data.
+                </p>
+                <PracticeRun rule={exp.decision_rule} />
+                <DetectionNote rule={exp.decision_rule} />
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-3">
+                  <span className="flex-1">
+                    <b>Example results for the report</b> (the clear-win and inconclusive demos): stored apart from real visitors, labelled simulated, and shown in step 8.
+                  </span>
+                  {live ? (
+                    <>
+                      <Button variant="outline" size="sm" disabled={!!busy} onClick={() => act("sim-clear", () => post(`/api/experiments/${exp.id}/simulate`, { scenario: "clear" }))}>
+                        {busy === "sim-clear" ? "Adding…" : `Add a clear win (After v1 truly +${pct(scenarioFor("clear", exp.decision_rule).lift, 0)})`}
+                      </Button>
+                      <Button variant="outline" size="sm" disabled={!!busy} onClick={() => act("sim-inc", () => post(`/api/experiments/${exp.id}/simulate`, { scenario: "inconclusive" }))}>
+                        {busy === "sim-inc" ? "Adding…" : `Add an inconclusive one (+${pct(scenarioFor("inconclusive", exp.decision_rule).lift, 0)})`}
+                      </Button>
+                    </>
+                  ) : (
+                    <span className="text-muted-foreground">Available once you approve After v1.</span>
+                  )}
+                </div>
+              </div>
+            )}
+          </Section>
+
+          {/* 8. Findings and decision */}
+          <Section n={8} title="Findings and decision" muted={!live}>
+            {!live || !report ? (
+              <p className="text-sm text-muted-foreground">Available once you approve After v1. The results of the example runs in step 7, and of any real people in step 9, appear here.</p>
+            ) : (
+              <div className="space-y-4 text-sm">
+                <p className="text-muted-foreground">What the test showed, and whether After v1 should replace your page on the test link.</p>
+                <table className="w-full">
+                  <thead className="text-left text-xs text-muted-foreground">
+                    <tr>
+                      <th className="py-1 pr-3 font-medium">Run</th>
+                      <th className="py-1 pr-3 font-medium">Before</th>
+                      <th className="py-1 pr-3 font-medium">After v1</th>
+                      <th className="py-1 font-medium">Result</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...(realRow ? [realRow] : []), ...synthetic].map((r) => {
+                      const none = r.source === "real" && r.analysis.A.exposures + r.analysis.B.exposures === 0;
+                      return (
+                        <tr key={`${r.source}${r.scenario}`} className="border-t border-border align-top">
+                          <td className="py-2 pr-3">
+                            <Label tone={r.source === "real" ? "real" : "synthetic"}>{r.source === "real" ? "real people" : "simulated"}</Label>{" "}
+                            {r.source === "real" ? "" : r.scenario === "clear" ? "clear win" : r.scenario === "inconclusive" ? "inconclusive" : r.scenario}
+                          </td>
+                          {none ? (
+                            <td colSpan={3} className="py-2 text-muted-foreground">
+                              No real visitors yet (optional, step 9).
+                            </td>
+                          ) : (
+                            <>
+                              <td className="py-2 pr-3 tabular-nums">
+                                {pct(r.analysis.A.rate, 1)}
+                                <div className="text-xs text-muted-foreground">
+                                  {r.analysis.A.conversions} of {r.analysis.A.exposures}
+                                </div>
+                              </td>
+                              <td className="py-2 pr-3 tabular-nums">
+                                {pct(r.analysis.B.rate, 1)}
+                                <div className="text-xs text-muted-foreground">
+                                  {r.analysis.B.conversions} of {r.analysis.B.exposures}
+                                </div>
+                              </td>
+                              <td className="py-2">
+                                <b>{VERDICT_WORDS[r.analysis.verdict] ?? r.analysis.verdict}</b>
+                                {r.analysis.verdict !== "insufficient_data" && <> · {pct(r.analysis.p_b_better, 0)} sure After v1 is better</>}
+                                <div className="text-xs text-muted-foreground">
+                                  Difference {signed(r.analysis.diff, 1)} (95% range {signed(r.analysis.ci95[0], 1)} to {signed(r.analysis.ci95[1], 1)})
+                                </div>
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {[...(realRow ? [realRow] : []), ...synthetic].some((r) => r.analysis.A.exposures + r.analysis.B.exposures > 0) && (
+                  <details className="rounded-lg border border-border">
+                    <summary className="cursor-pointer select-none px-3 py-2 font-medium">Which button people clicked, and how far they read</summary>
+                    <div className="space-y-3 border-t border-border p-3">
+                      {[...(realRow ? [realRow] : []), ...synthetic].map((r) => (
+                        <EngagementView key={`eng-${r.source}${r.scenario}`} row={r} />
+                      ))}
+                    </div>
+                  </details>
+                )}
+                {exp.findings ? (
+                  <div className="space-y-2 rounded-lg border border-border p-3">
+                    <div className="font-medium">{exp.findings.headline}</div>
+                    <p>
+                      <Label tone="real">real</Label> {exp.findings.real_evidence}
+                    </p>
+                    <p>
+                      <Label tone="synthetic">simulated</Label> {exp.findings.simulated}
+                    </p>
+                    <p>
+                      <Label tone="projection">estimate</Label> {exp.findings.projection}
+                    </p>
+                    <p>
+                      <b>Recommendation:</b> {exp.findings.recommendation}
+                    </p>
+                    {exp.findings.caveats?.length > 0 && (
+                      <ul className="list-disc pl-5 text-muted-foreground">
+                        {exp.findings.caveats.map((c: string, i: number) => (
+                          <li key={i}>{c}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ) : null}
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" disabled={!!busy || !!exp.pending_step} onClick={() => act("findings", () => post(`/api/experiments/${exp.id}/findings`, {}))}>
+                    {exp.pending_step === "findings" ? "Writing the report…" : exp.findings ? "Rewrite the summary report" : "Write the summary report"}
+                  </Button>
+                  <a href={`/api/experiments/${exp.id}/findings`} target="_blank" rel="noreferrer">
+                    <Button variant="ghost">Download report</Button>
+                  </a>
+                  {(exp.status === "active" || exp.status === "completed") && (
+                    <Button
+                      disabled={!!busy}
+                      onClick={() =>
+                        act("rollout", async () => {
+                          if (exp.status === "active") await post(`/api/experiments/${exp.id}/decision`, { action: "stop" });
+                          await post(`/api/experiments/${exp.id}/decision`, { action: "request_rollout" });
+                        })
+                      }
+                    >
+                      Choose the winner (needs approval)
+                    </Button>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Choosing a winner ends the test and affects the test link only. Your real website is never changed from here.
+                </p>
+                {exp.status === "rollout_pending" && rev && (
+                  <div className="space-y-2 rounded-lg border-2 border-amber-500/60 p-3">
+                    <div className="font-medium">Which version should the test link show from now on?</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(["A", "B"] as const).map((arm) => (
+                        <button
+                          key={arm}
+                          type="button"
+                          onClick={() => setRolloutArm(arm)}
+                          className={cn("rounded-full border px-3 py-1", rolloutArm === arm ? "border-foreground/60 bg-muted font-medium" : "border-border")}
+                        >
+                          {arm === "A" ? "Before (keep your page)" : "After v1"}
+                        </button>
+                      ))}
+                    </div>
+                    {(!realRow || realRow.analysis.verdict !== "ship_b") && rolloutArm === "B" && (
+                      <p className="text-xs text-amber-700">
+                        Real visitors haven&apos;t shown After v1 wins{realRow ? ` (${VERDICT_WORDS[realRow.analysis.verdict] ?? realRow.analysis.verdict})` : ""}. Simulated results are not evidence.
+                      </p>
+                    )}
+                    <div className="flex gap-2">
+                      <Button
+                        disabled={!!busy}
+                        onClick={() =>
+                          act("approve_rollout", () =>
+                            post(`/api/experiments/${exp.id}/decision`, { action: "approve_rollout", content_hash: rev.content_hash, arm: rolloutArm, note: note || undefined })
+                          )
+                        }
+                      >
+                        Approve: show {rolloutArm === "A" ? "Before" : "After v1"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        disabled={!!busy}
+                        onClick={() => act("reject_rollout", () => post(`/api/experiments/${exp.id}/decision`, { action: "reject_rollout", content_hash: rev.content_hash }))}
+                      >
+                        Not now
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                {exp.status === "rolled_out" && (
+                  <p>
+                    The test link now shows <b>{exp.rollout_arm === "B" ? "After v1" : "Before"}</b> to everyone. Changing your real website is a separate, manual step.
+                  </p>
+                )}
+              </div>
+            )}
+          </Section>
+
+          {/* 9. Optional: real people */}
+          <Section n={9} title="Optional: try it with real people" muted={!live}>
+            {!live ? (
+              <p className="text-sm text-muted-foreground">
+                Available once you approve After v1: share the test link with a focus group or colleagues, and each person sees Before or After v1.
+              </p>
+            ) : (
+              <div className="space-y-3 text-sm">
+                <p className="text-muted-foreground">
+                  Share this link with a focus group or colleagues. Each person sees Before or After v1 at random, and keeps seeing it. A click on either next step (build an agent, or
+                  talk to sales) counts.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={async () => {
+                      await navigator.clipboard?.writeText(`${window.location.origin}/x/${exp.id}`);
+                      setCopied(true);
+                    }}
+                  >
+                    {copied ? "Copied" : "Copy test link"}
+                  </Button>
+                  <a href={`/api/experiments/${exp.id}/preview?arm=A`} target="_blank" rel="noreferrer">
+                    <Button variant="outline" size="sm">
+                      Preview Before
+                    </Button>
+                  </a>
+                  <a href={rev ? `/api/experiments/${exp.id}/preview?arm=B&rev=${rev.id}` : "#"} target="_blank" rel="noreferrer">
+                    <Button variant="outline" size="sm">
+                      Preview After v1
+                    </Button>
+                  </a>
+                  <span className="text-muted-foreground">
+                    So far: {realRow?.analysis.A.exposures ?? 0} people saw Before ({realRow?.analysis.A.conversions ?? 0} clicked) · {realRow?.analysis.B.exposures ?? 0} saw After v1 (
+                    {realRow?.analysis.B.conversions ?? 0} clicked)
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  With a few dozen people you&apos;ll only see very big differences: treat it as a gut check, not proof. Previews don&apos;t count as visits.
+                  {exp.status !== "active" && " The test has ended, so new visits aren't counted."}
+                </p>
+              </div>
+            )}
+          </Section>
+        </>
+      ) : (
+        <>
       {/* 4. Variant */}
       <Section n={4} title="The new version (B): what changes, and the checks" muted={!rev} id="variant">
         {!rev ? (
@@ -935,6 +1318,8 @@ export function ExperimentView(props: {
           </div>
         )}
       </Section>
+        </>
+      )}
     </div>
   );
 }

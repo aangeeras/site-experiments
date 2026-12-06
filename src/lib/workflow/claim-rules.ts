@@ -1,3 +1,4 @@
+import { cleanCopy } from "./copy-clean";
 // D1 rules layer: "does the variant introduce any checkable claim the baseline
 // doesn't support?" Pure functions, no I/O, so they run anywhere and are unit
 // tested. Rules can only say NO (hard fail) or "no rule fired"; they never
@@ -61,7 +62,8 @@ export function checkClaimRules(
 
   for (const c of changes) {
     if (!c.after) continue;
-    const after = claimTokens(c.after);
+    // Research codes and block ids are not claims (their digits are not numbers).
+    const after = claimTokens(cleanCopy(c.after, { keepFlags: true }));
     const before = claimTokens(c.before);
 
     for (const t of after.certs) if (!base.includes(t)) hits.push({ block_id: c.block_id, token: t, kind: "certification" });

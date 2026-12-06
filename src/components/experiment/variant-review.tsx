@@ -28,52 +28,106 @@ function sectionOf(blocks: Block[], id: string): string {
   return "Top of the page";
 }
 
-/** One version of the page, rendered at a real device width and scaled to fit its panel. */
-function Panel({ src, arm, device, title }: { src: string; arm: Arm; device: "desktop" | "mobile"; title: string }) {
+/**
+ * One version of the page in a tall window: rendered at a real device width,
+ * scaled to fit, and scrollable inside. A track on the right shows how far
+ * down you are; until the reader scrolls, a hint says there's a whole page.
+ * The preview reports its scroll position (postMessage), so two windows can
+ * scroll together.
+ */
+export function PagePanel({
+  src,
+  name,
+  title,
+  tone,
+  device,
+  height = PANEL_H,
+  header,
+  frameRef,
+  onRatio,
+}: {
+  src: string;
+  name: string;
+  title: React.ReactNode;
+  tone: "before" | "v1" | "v2";
+  device: "desktop" | "mobile";
+  height?: number;
+  header?: React.ReactNode;
+  frameRef?: (el: HTMLIFrameElement | null) => void;
+  onRatio?: (r: number) => void;
+}) {
   const box = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLIFrameElement | null>(null);
   const [w, setW] = useState(0);
+  const [ratio, setRatio] = useState(0);
+  const [moved, setMoved] = useState(false);
   useEffect(() => {
     if (!box.current) return;
     const ro = new ResizeObserver(([e]) => setW(e.contentRect.width));
     ro.observe(box.current);
     return () => ro.disconnect();
   }, []);
+  useEffect(() => {
+    const on = (e: MessageEvent) => {
+      if (!frame.current || e.source !== frame.current.contentWindow || e.data?.xp !== "scroll") return;
+      const r = Math.max(0, Math.min(1, Number(e.data.r) || 0));
+      setRatio(r);
+      if (r > 0.01) setMoved(true);
+      onRatio?.(r);
+    };
+    window.addEventListener("message", on);
+    return () => window.removeEventListener("message", on);
+  }, [onRatio]);
   const pageW = device === "desktop" ? DESKTOP : MOBILE;
-  const scale = w ? Math.min(1, w / pageW) : 1;
-  const name = arm === "A" ? "Before" : arm === "B" ? "After" : "Version C";
+  const inner = Math.max(0, w - 14);
+  const scale = inner ? Math.min(1, inner / pageW) : 1;
   return (
-    <div className="min-w-0 flex-1 overflow-hidden rounded-lg border-2 border-foreground/80">
+    <div className="min-w-0 flex-1 overflow-hidden rounded-xl border-2 border-foreground/80">
       <div
         className={cn(
-          "flex items-center justify-between gap-2 border-b-2 border-foreground/80 px-3 py-2",
-          arm === "A" ? "bg-red-200/70" : arm === "B" ? "bg-sky-200/70" : "bg-violet-200/70"
+          "flex flex-wrap items-center justify-between gap-2 border-b-2 border-foreground/80 px-3 py-2",
+          tone === "before" ? "bg-red-100" : tone === "v1" ? "bg-emerald-100" : "bg-amber-100"
         )}
       >
-        <span className="text-base font-semibold">{name}</span>
+        {header ?? <span className="text-base font-semibold">{name}</span>}
         <span className="text-xs">{title}</span>
         <a className="inline-flex items-center gap-1 text-xs underline underline-offset-4" href={src} target="_blank" rel="noreferrer">
-          Full size <ExternalLink className="h-3 w-3" />
+          Open full size <ExternalLink className="h-3 w-3" />
         </a>
       </div>
-      <div ref={box} className="overflow-hidden bg-white" style={{ height: PANEL_H }}>
+      <div ref={box} className="relative overflow-hidden bg-white" style={{ height }}>
         <iframe
-          title={`${name}: ${title}`}
-          src={src}
-          sandbox="allow-popups allow-popups-to-escape-sandbox"
-          className={cn("border-0 bg-white", device === "mobile" && "mx-auto block")}
-          style={{
-            width: pageW,
-            height: PANEL_H / scale,
-            transform: scale < 1 ? `scale(${scale})` : undefined,
-            transformOrigin: "top left",
+          ref={(el) => {
+            frame.current = el;
+            frameRef?.(el);
           }}
+          title={`${name}: whole page`}
+          src={src}
+          sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+          className={cn("border-0 bg-white", device === "mobile" && "mx-auto block")}
+          style={{ width: pageW, height: height / scale, transform: scale < 1 ? `scale(${scale})` : undefined, transformOrigin: "top left" }}
         />
+        {/* How far down the page you are. */}
+        <div className="pointer-events-none absolute inset-y-0 right-0 w-3.5 border-l border-border bg-muted/80">
+          <div className="absolute left-0.5 right-0.5 h-[12%] rounded-full bg-foreground/50" style={{ top: `${ratio * 88}%` }} />
+        </div>
+        {!moved && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-b from-white/0 via-white/90 to-white pb-3 pt-10 text-center text-sm font-semibold">
+            ↓ Scroll inside for the whole page
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
-function opLabel(c: Any): string {
+/** Legacy step 4 (one-idea variants): one version of the page. */
+function Panel({ src, arm, device, title }: { src: string; arm: Arm; device: "desktop" | "mobile"; title: string }) {
+  const name = arm === "A" ? "Before" : arm === "B" ? "After" : "Version C";
+  return <PagePanel src={src} name={name} title={title} tone={arm === "A" ? "before" : arm === "B" ? "v1" : "v2"} device={device} />;
+}
+
+export function opLabel(c: Any): string {
   if (c.op === "add_cta") return `Added button → ${c.destination === "sales" ? "talk to sales" : "the platform"}`;
   if (c.op === "visual_note") return "Sample image (reviewers only; visitors never see it)";
   if (c.op === "remove_section") return "Section removed";
@@ -98,7 +152,6 @@ export function VariantReview({
   onClaim?: (index: number, use: "pending" | "safe") => void;
 }) {
   const changes: Any[] = useMemo(() => rev.changes ?? [], [rev.changes]);
-  const blockText = useMemo(() => new Map(blocks.map((b) => [b.id, b.text])), [blocks]);
   const groups = useMemo(() => {
     const out: Array<{ section: string; items: Array<{ c: Any; n: number }> }> = [];
     changes.forEach((c, i) => {
@@ -287,108 +340,149 @@ export function VariantReview({
 
       <div className="space-y-3">
         <h3 className="text-lg">Every change, by section</h3>
+        <ChangeList changes={changes} blocks={blocks} onShow={show} />
+        <PlanNotes gaps={gaps} dropped={dropped} />
+      </div>
+    </div>
+  );
+}
+
+/** Every change, grouped under the page section it sits in. */
+export function ChangeList({
+  changes,
+  blocks,
+  onShow,
+  beforeLabel = "Before · A",
+  afterLabel = "After · B",
+}: {
+  changes: Any[];
+  blocks: Block[];
+  onShow: (n: number) => void;
+  beforeLabel?: string;
+  afterLabel?: string;
+}) {
+  const blockText = useMemo(() => new Map(blocks.map((b) => [b.id, b.text])), [blocks]);
+  const groups = useMemo(() => {
+    const out: Array<{ section: string; items: Array<{ c: Any; n: number }> }> = [];
+    changes.forEach((c, i) => {
+      const section = sectionOf(blocks, c.block_id);
+      const g = out.find((x) => x.section === section) ?? (out.push({ section, items: [] }), out[out.length - 1]);
+      g.items.push({ c, n: i + 1 });
+    });
+    return out;
+  }, [changes, blocks]);
+  return (
+    <div className="space-y-3">
         {groups.map((g) => (
-          <div key={g.section} className="rounded-lg border border-border">
-            <div className="border-b border-border px-3 py-2 text-xs text-muted-foreground">
-              Section: <span className="font-medium text-foreground">{g.section}</span>
-            </div>
-            <ul className="divide-y divide-border">
-              {g.items.map(({ c, n }) => (
-                <li key={n} className="space-y-2 p-3 text-sm">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-700">Change {n}</span>
-                    <span>{opLabel(c)}</span>
-                    <span className="font-mono">[{c.added_id ?? c.block_id}]</span>
-                    {c.pending_after && (
-                      <span className="rounded border border-amber-500/60 px-1.5 text-[10px] uppercase text-amber-700">{c.use_pending ? "claim confirmed" : "subject to approval"}</span>
-                    )}
-                    <button type="button" className="ml-auto underline underline-offset-4 hover:text-foreground" onClick={() => show(n)}>
-                      Show on the page
-                    </button>
+        <div key={g.section} className="rounded-lg border border-border">
+          <div className="border-b border-border px-3 py-2 text-xs text-muted-foreground">
+            Section: <span className="font-medium text-foreground">{g.section}</span>
+          </div>
+          <ul className="divide-y divide-border">
+            {g.items.map(({ c, n }) => (
+              <li key={n} className="space-y-2 p-3 text-sm">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-700">Change {n}</span>
+                  <span>{opLabel(c)}</span>
+                  <span className="font-mono">[{c.added_id ?? c.block_id}]</span>
+                  {c.pending_after && (
+                    <span className="rounded border border-amber-500/60 px-1.5 text-[10px] uppercase text-amber-700">{c.use_pending ? "claim confirmed" : "subject to approval"}</span>
+                  )}
+                  <button type="button" className="ml-auto underline underline-offset-4 hover:text-foreground" onClick={() => onShow(n)}>
+                    Show on the page
+                  </button>
+                </div>
+                {c.op === "move_before" ? (
+                  <p>
+                    “{(c.before || blockText.get(c.block_id) || "").slice(0, 120)}” <ArrowRight className="inline h-3.5 w-3.5" /> now sits before “
+                    {(blockText.get(c.target_block_id) ?? "").slice(0, 120)}”
+                  </p>
+                ) : c.op === "remove_section" ? (
+                  <div className="rounded-md border border-red-300 bg-red-50/60 p-2">
+                    <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-red-700">Removed in {afterLabel}</div>
+                    <div className="text-muted-foreground line-through">{(c.before || blockText.get(c.block_id) || "").slice(0, 160)}</div>
                   </div>
-                  {c.op === "move_before" ? (
-                    <p>
-                      “{(c.before || blockText.get(c.block_id) || "").slice(0, 120)}” <ArrowRight className="inline h-3.5 w-3.5" /> now sits before “
-                      {(blockText.get(c.target_block_id) ?? "").slice(0, 120)}”
-                    </p>
-                  ) : c.op === "remove_section" ? (
-                    <div className="rounded-md border border-red-300 bg-red-50/60 p-2">
-                      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-red-700">Removed in B</div>
-                      <div className="text-muted-foreground line-through">{(c.before || blockText.get(c.block_id) || "").slice(0, 160)}</div>
+                ) : c.op === "add_section" ? (
+                  <div className="rounded-md border border-emerald-400 bg-emerald-50/60 p-2">
+                    <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-emerald-700">
+                      New section · {afterLabel}, after “{(blockText.get(c.block_id) ?? "").slice(0, 60)}”, in the layout of “{(blockText.get(c.target_block_id) ?? "").slice(0, 60)}”
                     </div>
-                  ) : c.op === "add_section" ? (
+                    <div className="font-medium">{c.after}</div>
+                    {c.body && <div className="mt-1">{c.body}</div>}
+                    {c.bullets?.length > 0 && (
+                      <ul className="mt-1 list-disc pl-5">
+                        {c.bullets.map((x: string, j: number) => (
+                          <li key={j}>{x}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ) : c.op === "visual_note" ? (
+                  <div className="rounded-md border-2 border-dashed border-slate-300 bg-slate-50 p-2 text-slate-600">Sample image: {c.after}</div>
+                ) : c.op === "add_cta" ? (
+                  <div className="rounded-md border border-emerald-400 bg-emerald-50/60 p-2">
+                    <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-emerald-700">New button · {afterLabel}, after “{(blockText.get(c.block_id) ?? "").slice(0, 60)}”</div>
+                    <div>
+                      {c.use_pending && c.pending_after ? c.pending_after : c.after} <span className="text-xs text-muted-foreground">→ {c.href}</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="rounded-md border border-red-300 bg-red-50/60 p-2">
+                      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-red-700">{beforeLabel}</div>
+                      <div className="text-muted-foreground">{c.before}</div>
+                    </div>
                     <div className="rounded-md border border-emerald-400 bg-emerald-50/60 p-2">
-                      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-emerald-700">
-                        New section · B, after “{(blockText.get(c.block_id) ?? "").slice(0, 60)}”, in the layout of “{(blockText.get(c.target_block_id) ?? "").slice(0, 60)}”
-                      </div>
-                      <div className="font-medium">{c.after}</div>
-                      {c.body && <div className="mt-1">{c.body}</div>}
-                      {c.bullets?.length > 0 && (
-                        <ul className="mt-1 list-disc pl-5">
-                          {c.bullets.map((x: string, j: number) => (
-                            <li key={j}>{x}</li>
-                          ))}
-                        </ul>
+                      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-emerald-700">{afterLabel}</div>
+                      {c.pending_after && !c.use_pending && (c.after ?? "").trim() === (c.before ?? "").trim() ? (
+                        <div className="text-muted-foreground">
+                          Stays as today unless you confirm the claim. With it: <span className="text-foreground">“{c.pending_after}”</span>
+                        </div>
+                      ) : (
+                        <div>{c.use_pending && c.pending_after ? c.pending_after : c.after}</div>
                       )}
                     </div>
-                  ) : c.op === "visual_note" ? (
-                    <div className="rounded-md border-2 border-dashed border-slate-300 bg-slate-50 p-2 text-slate-600">Sample image: {c.after}</div>
-                  ) : c.op === "add_cta" ? (
-                    <div className="rounded-md border border-emerald-400 bg-emerald-50/60 p-2">
-                      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-emerald-700">New button · B, after “{(blockText.get(c.block_id) ?? "").slice(0, 60)}”</div>
-                      <div>
-                        {c.use_pending && c.pending_after ? c.pending_after : c.after} <span className="text-xs text-muted-foreground">→ {c.href}</span>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      <div className="rounded-md border border-red-300 bg-red-50/60 p-2">
-                        <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-red-700">Before · A</div>
-                        <div className="text-muted-foreground">{c.before}</div>
-                      </div>
-                      <div className="rounded-md border border-emerald-400 bg-emerald-50/60 p-2">
-                        <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-emerald-700">After · B</div>
-                        {c.pending_after && !c.use_pending && (c.after ?? "").trim() === (c.before ?? "").trim() ? (
-                          <div className="text-muted-foreground">
-                            Stays as today unless you confirm the claim. With it: <span className="text-foreground">“{c.pending_after}”</span>
-                          </div>
-                        ) : (
-                          <div>{c.use_pending && c.pending_after ? c.pending_after : c.after}</div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                  {c.rationale && <p className="text-xs text-muted-foreground">Why: {c.rationale}</p>}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
+                  </div>
+                )}
+                {c.rationale && <p className="text-xs text-muted-foreground">Why: {c.rationale}</p>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Plan items no edit carried out, and edits the claims check dropped. */
+export function PlanNotes({ gaps, dropped }: { gaps: string[]; dropped: Any[] }) {
+  if (!gaps.length && !dropped.length) return null;
+  return (
+    <div className="space-y-3">
         {gaps.length > 0 && (
-          <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
-            <div className="font-medium">Not carried out: {gaps.length} item{gaps.length === 1 ? "" : "s"} of the page plan</div>
-            <p className="text-xs text-muted-foreground">The plan in step 3 asked for these, but no edit does them. B leaves these parts as they are today; ask for a revision to have them done.</p>
-            <ul className="mt-2 list-disc space-y-1 pl-5 text-xs">
-              {gaps.map((g, i) => (
-                <li key={i}>{g}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {dropped.length > 0 && (
-          <div className="rounded-lg border border-border p-3 text-sm">
-            <div className="font-medium">Left as they are: {dropped.length} edit{dropped.length === 1 ? "" : "s"} the claims check rejected</div>
-            <p className="text-xs text-muted-foreground">B keeps your current text in these places, so nothing unsupported goes live.</p>
-            <ul className="mt-2 list-disc space-y-1 pl-5 text-xs">
-              {dropped.map((d, i) => (
-                <li key={i}>
-                  [{d.block_id}] “{d.after}”
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
+          <div className="font-medium">Not carried out: {gaps.length} item{gaps.length === 1 ? "" : "s"} of the page plan</div>
+          <p className="text-xs text-muted-foreground">The plan in step 3 asked for these, but no edit does them. B leaves these parts as they are today; ask for a revision to have them done.</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-xs">
+            {gaps.map((g, i) => (
+              <li key={i}>{g}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {dropped.length > 0 && (
+        <div className="rounded-lg border border-border p-3 text-sm">
+          <div className="font-medium">Left as they are: {dropped.length} edit{dropped.length === 1 ? "" : "s"} the claims check rejected</div>
+          <p className="text-xs text-muted-foreground">B keeps your current text in these places, so nothing unsupported goes live.</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-xs">
+            {dropped.map((d, i) => (
+              <li key={i}>
+                [{d.block_id}] “{d.after}”
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

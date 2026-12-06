@@ -11,7 +11,7 @@ import type { Teardown } from "@/lib/workflow/teardown/schemas";
 // existed have none and can get one on demand; a failed rebuild can be retried.
 // Neither affects the A/B test, which runs from the teardown's fix #1.
 
-function RunButton({ experimentId, label, version = "B" }: { experimentId: string; label: string; version?: "B" | "C" }) {
+export function RunButton({ experimentId, label, version = "B" }: { experimentId: string; label: string; version?: "B" | "C" }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -37,7 +37,7 @@ function RunButton({ experimentId, label, version = "B" }: { experimentId: strin
         }}
       >
         {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-        {busy ? "Rebuilding the page (1–3 minutes)…" : label}
+        {busy ? "Rebuilding (1–3 minutes)…" : label}
       </Button>
       {err && <p className="text-xs text-destructive">{err}</p>}
     </div>
@@ -65,7 +65,7 @@ export function RebuildView({ t, experimentId }: { t: Teardown; experimentId: st
   );
 }
 
-function FlagList({ title, note, items }: { title: string; note: string; items: string[] }) {
+export function FlagList({ title, note, items }: { title: string; note: string; items: string[] }) {
   if (!items.length) return null;
   return (
     <div className="space-y-1">
@@ -90,13 +90,13 @@ const DECISION: Record<string, { label: string; cls: string }> = {
 };
 
 /** The rebuild's plan for the current page: one decision per section, then the sections to add (<page_plan>). */
-function PagePlan({ r }: { r: NonNullable<Teardown["rebuild"]> & { status: "ok" } }) {
+export function PagePlan({ r, open = true }: { r: NonNullable<Teardown["rebuild"]> & { status: "ok" }; open?: boolean }) {
   const plan = r.page_plan ?? [];
   const adds = r.additions ?? [];
   if (!plan.length && !adds.length) return null;
   const count = (d: string) => plan.filter((p) => p.decision === d).length;
   return (
-    <details className="rounded-lg border border-border" open>
+    <details className="rounded-lg border border-border" open={open}>
       <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">
         Page plan: {plan.length} sections today · keep {count("keep")}, rewrite {count("rewrite")}, repurpose {count("repurpose")}, cut {count("cut")}
         {adds.length > 0 && <> · add {adds.length}</>}

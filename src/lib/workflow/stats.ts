@@ -178,7 +178,7 @@ export function detectableLift(baseline: number, nPerArm: number, alpha = 0.05, 
   return Math.ceil(hi * 1000) / 1000; // round up: never overstate what the test can catch
 }
 
-function mulberry32(seed: number) {
+export function mulberry32(seed: number) {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;

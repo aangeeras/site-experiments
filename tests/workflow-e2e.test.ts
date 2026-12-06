@@ -398,7 +398,11 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     const cRes = await preview.GET(new Request(`http://t/p?arm=C`), { params: Promise.resolve({ id }) });
     const cHtml = await cRes.text();
     expect(cHtml).toContain("Turn every property enquiry into a booked site visit");
-    expect(cHtml).toContain("version C");
+    expect(cHtml).toContain("After v2");
+    // Previews can scroll together: only their own nonce'd script runs.
+    const nonce = cRes.headers.get("content-security-policy")!.match(/'nonce-([a-z0-9]+)'/)![1];
+    expect(cHtml).toContain(`<script nonce="${nonce}">`);
+    expect(cHtml).toContain('xp:"scroll"');
     expect(cHtml).toContain("Sample image: A site-visit booking on a calendar");
     expect(cHtml).toContain("data-xp-highlight");
     expect(rev.functional_check.passed).toBe(true);
@@ -435,6 +439,32 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     expect((await approve(removed.content_hash)).status).toBe(200);
     // Locked once approved.
     expect((await claim("pending")).status).toBe(409);
+  }, 90_000);
+
+  it("confirms or removes every pending claim at once, and one approval covers the whole page", async () => {
+    const id = await newTwoVersionExperiment();
+    const exp = await runUntilIdle(id);
+    const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
+    const pending = rev.changes.filter((c: { pending_after?: string }) => c.pending_after);
+    expect(pending.length).toBeGreaterThan(1);
+    const claims = await import("@/app/api/experiments/[id]/claims/route");
+    const all = (use: string) => claims.POST(new Request("http://t/c", { method: "POST", body: JSON.stringify({ all: true, use }) }), { params: Promise.resolve({ id }) });
+
+    expect((await all("pending")).status).toBe(200);
+    const { data: on } = await db.from("variant_revisions").select("*").eq("id", rev.id).single();
+    expect(on.changes.filter((c: { pending_after?: string; use_pending?: boolean }) => c.pending_after && c.use_pending)).toHaveLength(pending.length);
+    expect(on.variant_html).toContain("under 60 seconds");
+
+    expect((await all("safe")).status).toBe(200);
+    const { data: off } = await db.from("variant_revisions").select("*").eq("id", rev.id).single();
+    expect(off.changes.some((c: { use_pending?: boolean }) => c.use_pending)).toBe(false);
+    expect(off.variant_html).not.toContain("under 60 seconds");
+
+    // No claim decided one by one: a single approval still starts the test.
+    const decision = await import("@/app/api/experiments/[id]/decision/route");
+    const res = await decision.POST(new Request("http://t/d", { method: "POST", body: JSON.stringify({ action: "approve", content_hash: off.content_hash }) }), { params: Promise.resolve({ id }) });
+    expect(res.status).toBe(200);
+    expect((await db.from("experiments").select("status").eq("id", id).single()).data.status).toBe("active");
   }, 90_000);
 
   it("counts either next step, and reports click type, sections reached and where clicks happened", async () => {

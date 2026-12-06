@@ -100,6 +100,7 @@ Every product claim, number, customer name, certification, guarantee and capabil
 Never turn a buyer's wish or quote into a product claim. Never repeat one quote in several places to fill space.
 
 When a finding, a section or an edit draws on the research, cite it: the voice-of-customer need code or quote row ID (for example N05 or IN-LEN-15), or the `<uvp_positioning>` feature row or competitor name.
+Never put research codes (such as IN-LEN-15 or N01) or block ids (such as b117) inside copy; put them in "notes" or "rationale" only. In A/B variant edits, the text visitors read ("after", "pending_after", "body", "bullets") never carries [NEEDS …] tags either.
 </grounding>
 
 <inputs>
