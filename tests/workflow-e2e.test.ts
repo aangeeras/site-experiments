@@ -82,6 +82,10 @@ vi.mock("@/lib/llm", () => ({
             }
           : {}),
       };
+    } else if (u.startsWith("task: card copy")) {
+      // Card copy: each bullet as a title (here, the bullet itself) with no line under it.
+      const sections = u.split(/^SECTION /m).slice(1).map((part, id) => ({ id, cards: [...part.matchAll(/^- (.*)$/gm)].map((m) => ({ title: m[1], description: "" })) }));
+      data = { sections };
     } else if (u.startsWith("task: ab_variant (repair)")) {
       if (behaviour.repairFails) throw new Error("repair unavailable");
       const ids = [...u.matchAll(/^\[(b\d+)\] (\w+):/gm)].map((m) => ({ block_id: m[1], op: m[2] }));
@@ -390,7 +394,7 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     expect(html.indexOf("Your brand stays safe")).toBeLessThan(html.indexOf("Questions buyers ask"));
     expect(html).toContain("Every enquiry gets a call while the buyer still cares.");
     expect(html).toContain("Calls in Hindi and English");
-    expect(html).toContain("Which languages does it speak? Hindi, English and regional languages.");
+    expect(html).toContain("<strong>Which languages does it speak?</strong><span> Hindi, English and regional languages.</span>");
     // The old words of replaced folds are gone, and so are claims the page doesn't back.
     expect(html).not.toContain("From interest to action");
     expect(html).not.toContain("The agent asks about budget and timeline.");

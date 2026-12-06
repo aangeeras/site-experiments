@@ -282,6 +282,18 @@ const NOTE_STYLE =
  */
 const HEADS = "h1, h2, h3, h4, h5, h6";
 
+/**
+ * A bullet as a card's title and description: "Live transfer – the call moves
+ * to a person" splits at the dash or colon. A quote, or a long line with no
+ * natural title, is a description: it goes under the card's own title.
+ */
+export function splitBullet(b: string): { title?: string; body?: string } {
+  const m = b.match(/^([^“"”:–—]{3,60}?)\s*(?:[–—]|:|\s-)\s+(.{12,})$/);
+  if (m) return { title: m[1].trim(), body: m[2].trim() };
+  if (/^[“"]/.test(b.trim()) || b.split(/\s+/).length > 14) return { body: b };
+  return { title: b };
+}
+
 /** The section's buttons take the analysis's labels for where they lead (the page may link by a relative path). */
 function relabel($: cheerio.CheerioAPI, sec: Sel, labels?: Record<string, string>) {
   if (!labels || !Object.keys(labels).length) return;
@@ -300,11 +312,40 @@ function relabel($: cheerio.CheerioAPI, sec: Sel, labels?: Record<string, string
  * illustration) or a plain list. Old titles and text that got no new words go,
  * and so do cards left without a title and buttons left without a label.
  */
+/** A list item: a bullet's title in bold, then its description. */
+function listItem($: cheerio.CheerioAPI, b: string, filled?: Set<unknown>): Sel {
+  const li = $("<li></li>");
+  const { title, body } = splitBullet(b);
+  if (title && body) li.append($("<strong></strong>").text(title), $("<span></span>").text(` ${body}`));
+  else li.text(b);
+  filled?.add(li.get(0));
+  return li;
+}
+
 function replaceWords($: cheerio.CheerioAPI, sec: Sel, c: AppliedChange, id: string): Sel {
   const filled = new Set<unknown>();
   const fill = (e: Sel, text: string) => {
     e.text(text);
     filled.add(e.get(0));
+  };
+  // A bullet into a card or step: its title, and its description in the paragraph under the title.
+  // A quote keeps the card's own title above it, so it never stands alone.
+  const placeBullet = (titleEl: Sel, b: string) => {
+    const { title, body } = splitBullet(b);
+    const desc = titleEl.nextAll("p").first();
+    if (title && body && desc.length) {
+      fill(titleEl, title);
+      fill(desc, body);
+    } else if (title && body) {
+      // A card with no line under its title (an icon and a label): the description goes right under it.
+      fill(titleEl, title);
+      const line = $("<span></span>").attr("style", "display:block;margin-top:.35rem;font-size:.875em;opacity:.75;font-weight:400");
+      titleEl.after(line);
+      fill(line, body);
+    } else if (!title && body && desc.length) {
+      filled.add(titleEl.get(0));
+      fill(desc, body);
+    } else fill(titleEl, b);
   };
   const heads = sec.find(HEADS);
   const main = heads.first();
@@ -345,7 +386,7 @@ function replaceWords($: cheerio.CheerioAPI, sec: Sel, c: AppliedChange, id: str
         return;
       }
       const title = card.find(HEADS).first().length ? card.find(HEADS).first() : card.find("p, span, strong").filter((_, e) => !!$(e).text().trim() && !$(e).children().length).first();
-      if (title.length) fill(title, bullets[k]);
+      if (title.length) placeBullet(title, bullets[k]);
       else fill(card, bullets[k]);
     });
     if (bullets.length > cardGroup.length) {
@@ -366,7 +407,7 @@ function replaceWords($: cheerio.CheerioAPI, sec: Sel, c: AppliedChange, id: str
       .first();
     if (subs.length >= Math.min(bullets.length, 2) && subs.length) {
       subs.each((k, h) => {
-        if (k < bullets.length) fill($(h), bullets[k]);
+        if (k < bullets.length) placeBullet($(h), bullets[k]);
       });
       if (subs.length < bullets.length) {
         const ul = $("<ul></ul>");
@@ -388,11 +429,8 @@ function replaceWords($: cheerio.CheerioAPI, sec: Sel, c: AppliedChange, id: str
     } else {
       const anchor = filled.size ? $([...filled].pop() as never) : top;
       const ul = $("<ul></ul>");
-      for (const b of bullets) {
-        const li = $("<li></li>");
-        fill(li, b);
-        ul.append(li);
-      }
+      ul.attr("style", "display:grid;gap:.75rem;margin-top:1rem");
+      for (const b of bullets) ul.append(listItem($, b, filled));
       anchor.after(ul);
     }
   }
@@ -482,9 +520,8 @@ function newSection($: cheerio.CheerioAPI, template: Sel, c: AppliedChange, id: 
     const ul = $("<ul></ul>");
     ul.attr("style", "list-style:disc;padding-left:1.25rem;margin:1rem auto 0;max-width:42rem;text-align:left;display:grid;gap:.5rem");
     for (const b of bullets) {
-      const li = $("<li></li>");
+      const li = listItem($, b);
       if (introClass) li.attr("class", introClass);
-      li.text(b);
       ul.append(li);
     }
     last.after(ul);

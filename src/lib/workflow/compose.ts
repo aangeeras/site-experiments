@@ -40,7 +40,7 @@ export function parseSectionCopy(copy: string): { headline?: string; subhead?: s
     if (qa) {
       if (qa[1] === "Q") question = qa[2];
       else if (question) {
-        bullets.push(`${question} ${qa[2]}`.trim());
+        bullets.push(`${question.replace(/[–—:]\s*$/, "").trim()} – ${qa[2]}`.trim());
         question = "";
       }
       continue;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { extractBlocks, pageFromBlocks, textToBlocks } from "@/lib/workflow/blocks";
 import { composeFromRebuild, parseSectionCopy } from "@/lib/workflow/compose";
-import { applyChanges, validateChanges, withAddedIds } from "@/lib/workflow/variant";
+import { applyChanges, splitBullet, validateChanges, withAddedIds } from "@/lib/workflow/variant";
 import { destinationsOf } from "@/lib/workflow/destinations";
 
 const page = () =>
@@ -40,7 +40,13 @@ describe("the analysis's page, carried onto the live page by code", () => {
   it("reads a section's headline, body, bullets (one per line or on one line) and FAQ pairs", () => {
     expect(parseSectionCopy("Headline: A\nBody: B\nBullets:\n- one\n- two\nCTA: Go")).toEqual({ headline: "A", body: "B", bullets: ["one", "two"], cta: "Go" });
     expect(parseSectionCopy("Headline: A\nBullets: x; y; z").bullets).toEqual(["x", "y", "z"]);
-    expect(parseSectionCopy("Headline: FAQ\nBody:\nQ: Which?\nA: This.").bullets).toEqual(["Which? This."]);
+    expect(parseSectionCopy("Headline: FAQ\nBody:\nQ: Which?\nA: This.").bullets).toEqual(["Which? – This."]);
+  });
+
+  it("splits a bullet into a card's title and its line; a quote is never a title", () => {
+    expect(splitBullet("Live transfer – the call moves to a person with full context")).toEqual({ title: "Live transfer", body: "the call moves to a person with full context" });
+    expect(splitBullet("“We chose Sarvam for the speech quality.”")).toEqual({ body: "“We chose Sarvam for the speech quality.”" });
+    expect(splitBullet("Works after hours")).toEqual({ title: "Works after hours" });
   });
 
   it("puts the new promise in the hero and every section of the analysis into the folds, in its order", () => {
@@ -53,7 +59,7 @@ describe("the analysis's page, carried onto the live page by code", () => {
     const order = ["Cold leads drain your team", "Qualify on what matters", "Your brand stays safe", "Questions buyers ask"].map((h) => out.indexOf(h));
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    for (const t of ["Leads cool before anyone calls back.", "Calls the moment a form comes in", "Budget", "Which languages? Hindi, English and more."]) expect(out).toContain(t);
+    for (const t of ["Leads cool before anyone calls back.", "Calls the moment a form comes in", "Budget", "<strong>Which languages?</strong><span> Hindi, English and more.</span>"]) expect(out).toContain(t);
     // None of the old folds' words are left, and replaced folds show no "Removed" marker.
     for (const old of ["From interest to action", "The agent asks about budget.", "Other use cases", "Collections and renewals."]) expect(out).not.toContain(old);
     expect(out).not.toContain("Removed in this version: “From interest to action”");
