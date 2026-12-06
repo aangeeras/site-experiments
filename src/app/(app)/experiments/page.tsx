@@ -6,10 +6,9 @@ import { StatusBadge } from "@/components/experiment/status-badge";
 
 export const dynamic = "force-dynamic";
 
-// Earlier runs are hidden from this list: everything before the last run made
-// before this moment (the sample run). That run and any run started later are
-// listed. Nothing is deleted; a hidden run still opens from its own link.
-const HIDE_RUNS_BEFORE_LAST_RUN_AT = "2026-12-06T18:06:00Z";
+// Every run started before this moment is hidden from this list; runs started
+// later are listed. Nothing is deleted: a hidden run still opens from its own link.
+const HIDE_RUNS_STARTED_BEFORE = "2026-12-06T18:41:00Z";
 
 export default async function ExperimentsPage() {
   const supabase = await createServerSupabase();
@@ -19,8 +18,7 @@ export default async function ExperimentsPage() {
     .order("created_at", { ascending: false })
     .limit(100);
   const t = (x: string) => new Date(x).getTime();
-  const lastRun = (all ?? []).find((r) => t(r.created_at) <= t(HIDE_RUNS_BEFORE_LAST_RUN_AT));
-  const rows = (all ?? []).filter((r) => !lastRun || t(r.created_at) >= t(lastRun.created_at));
+  const rows = (all ?? []).filter((r) => t(r.created_at) >= t(HIDE_RUNS_STARTED_BEFORE));
 
   return (
     <div>
