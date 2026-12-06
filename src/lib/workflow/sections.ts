@@ -6,7 +6,16 @@ import type { Block } from "./blocks";
 
 export type PageSection = { index: number; key: string; heading_id: string | null; heading: string; block_ids: string[] };
 
-export function pageSections(blocks: Block[]): PageSection[] {
+/** The site's own header (menu, announcement bar): menu links, and anything before the page's main heading. Not this page's copy. */
+export function siteChrome(blocks: Block[]): Set<string> {
+  const h1 = blocks.find((b) => b.kind === "heading" && b.level === 1);
+  return new Set(blocks.filter((b) => !!b.nav || (!!h1 && b.order < h1.order)).map((b) => b.id));
+}
+
+export function pageSections(all: Block[]): PageSection[] {
+  // The page starts at its main heading: the site's header is never a section to plan or rewrite.
+  const chrome = siteChrome(all);
+  const blocks = all.filter((b) => !chrome.has(b.id));
   const isMain = (b: Block, max: number) => b.kind === "heading" && (b.level ?? 2) <= max;
   const max = blocks.some((b) => isMain(b, 2)) ? 2 : 3;
   const out: PageSection[] = [];

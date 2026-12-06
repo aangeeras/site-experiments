@@ -8,7 +8,7 @@ import { mergeChecks, rollup } from "./rollup";
 import { PassASchema, PassBSchema, PassCSchema, RebuildSchema, SynthesisSchema, type CheckResult, type PassC, type Rebuild, type RebuildOutput, type Teardown } from "./schemas";
 import { checkClaimRules } from "../claim-rules";
 import { destinationsForPrompt, type Destinations } from "../destinations";
-import { pageSections, sectionsForPrompt } from "../sections";
+import { pageSections, sectionsForPrompt, siteChrome } from "../sections";
 import { icpForPrompt, type Icp } from "../assess";
 import { cleanCopy } from "../copy-clean";
 
@@ -43,9 +43,11 @@ const CAPTURE_LIMITS = [
 function pageContext(input: TeardownInput, pages: InspectedPage[]): string {
   const sections = input.blocks.filter((b) => b.kind === "heading").map((b) => `${"  ".repeat(Math.max(0, (b.level ?? 2) - 1))}[${b.id}] ${b.text}`);
   const ctas = input.blocks.filter((b) => b.kind === "cta").map((b) => `[${b.id}] "${b.text}"${b.href ? ` -> ${b.href}` : ""}`);
+  // The site's header (menu, announcement bar) is labelled so it is never read as this page's hero.
+  const chrome = siteChrome(input.blocks);
   const all = input.blocks
     .slice(0, 220)
-    .map((b) => `[${b.id}] ${b.kind}${b.level ? ` h${b.level}` : ""}: ${b.text}`)
+    .map((b) => `[${b.id}] ${chrome.has(b.id) ? "site header (not this page's copy) " : ""}${b.kind}${b.level ? ` h${b.level}` : ""}: ${b.text}`)
     .join("\n");
   return `PAGE (loaded for you; you cannot browse): ${input.targetUrl ?? "(no URL)"}
 Source: ${input.sourceNote}

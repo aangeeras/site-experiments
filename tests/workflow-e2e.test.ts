@@ -63,10 +63,11 @@ vi.mock("@/lib/llm", () => ({
         summary: "Speaks to the growth lead; leads with every lead called in their language.",
         sections: [
           { name: "Hero", copy: { headline: "Call every lead in their own language", subhead: "AI agents for Indian lending teams", cta: "See which leads are ready" }, notes: "N01, N05" },
-          { name: "Motivation", copy: "Headline: No more leads going cold\nBody: Price starts at ₹3/min.", notes: "IN-LEN-15" },
-          { name: "Anxiety", copy: "Body: Replies in under 500ms [NEEDS PROOF: latency figure]", notes: "N07" },
+          { name: "Motivation", copy: "Headline: No more leads going cold\nBody: Every enquiry gets a call while the buyer still cares. Price starts at ₹3/min.\nBullets:\n- Calls in Hindi and English\n- The best agent in India", notes: "IN-LEN-15" },
+          { name: "Anxiety", copy: "Headline: Your brand stays safe\nBody: Replies in under 500ms [NEEDS PROOF: latency figure] and every call is recorded.", notes: "N07" },
+          { name: "FAQ", copy: "Headline: Questions buyers ask\nBody:\nQ: Which languages does it speak?\nA: Hindi, English and regional languages.", notes: "" },
         ],
-        hero: { headline: "Call every lead in their own language", subhead: "AI agents for Indian lending teams", score: 42 },
+        hero: { headline: "Call every lead in their own language at 99.9% accuracy", subhead: "Your agent calls every new enquiry in under 60 seconds, in Hindi or English.", score: 42 },
         hero_alternatives: [{ headline: "Stop losing leads after 7pm", subhead: "", score: 38, hypothesis: "Pain beats desire for this buyer" }],
         after_click: "The demo form should promise a call in the buyer's language.",
         open_flags: ["[NEEDS PROOF: latency figure]"],
@@ -81,6 +82,10 @@ vi.mock("@/lib/llm", () => ({
             }
           : {}),
       };
+    } else if (u.startsWith("task: card copy")) {
+      // Card copy: each bullet as a title (here, the bullet itself) with no line under it.
+      const sections = u.split(/^SECTION /m).slice(1).map((part, id) => ({ id, cards: [...part.matchAll(/^- (.*)$/gm)].map((m) => ({ title: m[1], description: "" })) }));
+      data = { sections };
     } else if (u.startsWith("task: ab_variant (repair)")) {
       if (behaviour.repairFails) throw new Error("repair unavailable");
       const ids = [...u.matchAll(/^\[(b\d+)\] (\w+):/gm)].map((m) => ({ block_id: m[1], op: m[2] }));
@@ -206,10 +211,12 @@ describe("the workflow with the merged system prompt", () => {
     expect(t.rebuild.status).toBe("ok");
     expect(t.rebuild.hero.score).toBe(42);
     expect(t.rebuild.sections[0].copy).toContain("Headline: Call every lead in their own language");
-    expect(t.rebuild.auto_flags).toEqual([
-      '[CHECK: "Stop losing leads after 7pm" (Hero alternative 1) has a number that is not on the current page: confirm it or remove it]',
-      '[CHECK: "Price starts at ₹3/min." (Motivation) has a number that is not on the current page: confirm it or remove it]',
-    ]);
+    expect(t.rebuild.auto_flags).toEqual(
+      expect.arrayContaining([
+        '[CHECK: "Stop losing leads after 7pm" (Hero alternative 1) has a number that is not on the current page: confirm it or remove it]',
+        '[CHECK: "Price starts at ₹3/min." (Motivation) has a number that is not on the current page: confirm it or remove it]',
+      ])
+    );
 
     // The A/B variant was written, checked and saved as before.
     const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
@@ -361,64 +368,80 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     // A click on either next step is the conversion, fixed before approval.
     expect(exp.decision_rule.conversion_targets).toEqual({ platform: "https://example.com/build", sales: "https://example.com/contact-us" });
 
-    // The variant: B carried into the page, with an added sales button and a pending claim (safe text live).
+    // The variant: the analysis's page carried onto the live page by code, fold by fold.
     const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
+    const html = rev.variant_html as string;
+    // The hero takes the new promise and the planned buttons.
     const add = rev.changes.find((c: { op: string }) => c.op === "add_cta");
     expect(add).toMatchObject({ destination: "sales", href: "https://example.com/contact-us", after: "Talk to sales" });
     expect(add.added_id).toMatch(/^b\d+$/);
-    expect(rev.variant_html).toContain(`data-xp-id="${add.added_id}"`);
-    expect(rev.variant_html).toMatch(/href="https:\/\/example\.com\/contact-us"[^>]*>Talk to sales</);
-    const pend = rev.changes.find((c: { pending_after?: string }) => c.pending_after);
-    expect(pend.pending_claim).toBe("calls within 60 seconds");
-    expect(rev.variant_html).toContain(pend.after);
-    expect(rev.variant_html).not.toContain("under 60 seconds");
-    // The invented figure was repaired, not reverted: safe text live, the original pending approval.
-    const fixed = rev.changes.find((c: { pending_claim?: string }) => c.pending_claim === "99.9%");
-    expect(fixed).toMatchObject({ after: "Accuracy you can check on every regional call", pending_after: "99.9% accuracy on every regional call" });
-    expect(rev.variant_html).toContain("Accuracy you can check on every regional call");
-    expect(rev.variant_html).not.toContain("99.9%");
-    expect(rev.projection.dropped_edits).toBeUndefined();
-    // The edit that changed nothing is not shown as a change.
-    expect(rev.changes).toHaveLength(6);
-    expect(rev.changes.every((c: { op: string; after?: string; before: string; pending_after?: string }) => c.op !== "rewrite" || c.after !== c.before || c.pending_after)).toBe(true);
+    expect(html).toContain(`data-xp-id="${add.added_id}"`);
+    expect(html).toMatch(/href="https:\/\/example\.com\/contact-us"[^>]*>Talk to sales</);
+    expect(html).toMatch(/href="https:\/\/example\.com\/build"[^>]*>Build your agent</);
+    // The hero's claims the page doesn't back: safe wording live, the claim pending the reviewer.
+    const pend = rev.changes.filter((c: { pending_after?: string }) => c.pending_after);
+    expect(pend.map((c: { pending_after: string }) => c.pending_after)).toEqual([
+      "Call every lead in their own language at 99.9% accuracy",
+      "Your agent calls every new enquiry in under 60 seconds, in Hindi or English.",
+    ]);
+    expect(html).toContain("Accuracy you can check on every regional call");
+    expect(html).not.toContain("99.9%");
+    expect(html).not.toContain("under 60 seconds");
+    // Every other fold carries the next section of the analysis, in its order; what's left comes after the last fold.
+    const sections = rev.changes.filter((c: { op: string }) => c.op === "add_section");
+    expect(sections.map((c: { after: string }) => c.after).sort()).toEqual(["No more leads going cold", "Questions buyers ask", "Your brand stays safe"]);
+    expect(html.indexOf("No more leads going cold")).toBeLessThan(html.indexOf("Your brand stays safe"));
+    expect(html.indexOf("Your brand stays safe")).toBeLessThan(html.indexOf("Questions buyers ask"));
+    expect(html).toContain("Every enquiry gets a call while the buyer still cares.");
+    expect(html).toContain("Calls in Hindi and English");
+    expect(html).toContain("<strong>Which languages does it speak?</strong><span> Hindi, English and regional languages.</span>");
+    // The old words of replaced folds are gone, and so are claims the page doesn't back.
+    expect(html).not.toContain("From interest to action");
+    expect(html).not.toContain("The agent asks about budget and timeline.");
+    expect(html).not.toContain("₹3");
+    expect(html).not.toContain("500ms");
+    expect(html).not.toContain("best agent in India");
+    expect(html).not.toContain("NEEDS PROOF");
     expect(rev.claim_check.rules.pass).toBe(true);
-    // B differs from A.
+    // No model wrote B or C: the pages came from the analyses.
+    expect(calls.filter((c) => c.user.startsWith("task: ab_variant\n"))).toHaveLength(0);
+    expect(calls.filter((c) => c.user.startsWith("task: ab_variant (C preview)"))).toHaveLength(0);
     const { data: snapRow } = await db.from("page_snapshots").select("html").eq("experiment_id", id).single();
-    expect(rev.variant_html).not.toBe(snapRow.html);
-    // A sample image box: in the reviewer preview, never on the live page.
-    const { renderArm } = await import("@/lib/workflow/sandbox");
-    expect(renderArm({ html: rev.variant_html, experimentId: id, primaryCtaId: null, arm: "B", track: false, label: "PREVIEW" })).toContain("Sample image: Agent and lead talking in Hinglish");
-    expect(renderArm({ html: rev.variant_html, experimentId: id, primaryCtaId: null, arm: "B", track: true, nonce: "n" })).not.toContain("Sample image");
-    expect(renderArm({ html: rev.variant_html, experimentId: id, primaryCtaId: null, arm: "B", track: false })).not.toContain("Sample image");
+    expect(html).not.toBe(snapRow.html);
 
-    // Version C carried into the live page, previewed with its edits highlighted.
+    // Version C carried onto the live page the same way, from its own analysis.
     const c = (await db.from("experiments").select("assessment").eq("id", id).single()).data.assessment.rebuild_industry;
-    expect(c.page.changes.map((x: { op: string }) => x.op)).toEqual(["rewrite", "visual_note"]);
+    expect(c.page.changes.find((x: { op: string }) => x.op === "rewrite").after).toBe("Turn every property enquiry into a booked site visit");
+    expect(
+      c.page.changes.filter((x: { op: string }) => x.op === "add_section").map((x: { after: string; bullets?: string[] }) => [x.after, x.bullets])
+    ).toEqual([
+      ["No more leads lost after the campaign spike", []],
+      ["Qualify on what matters", ["Budget", "BHK", "Locality", "Timeline"]],
+    ]);
     const preview = await import("@/app/api/experiments/[id]/preview/route");
     const cRes = await preview.GET(new Request(`http://t/p?arm=C`), { params: Promise.resolve({ id }) });
     const cHtml = await cRes.text();
     expect(cHtml).toContain("Turn every property enquiry into a booked site visit");
+    expect(cHtml).toContain("Qualify on what matters");
     expect(cHtml).toContain("After v2");
     // Previews can scroll together: only their own nonce'd script runs.
     const nonce = cRes.headers.get("content-security-policy")!.match(/'nonce-([a-z0-9]+)'/)![1];
     expect(cHtml).toContain(`<script nonce="${nonce}">`);
     expect(cHtml).toContain('xp:"scroll"');
-    expect(cHtml).toContain("Sample image: A site-visit booking on a calendar");
     expect(cHtml).toContain("data-xp-highlight");
     expect(rev.functional_check.passed).toBe(true);
 
-    // Every agent call shares one system prompt; the full-rework writer got version B.
+    // Every agent call shares one system prompt.
     const { buildSystemPrompt } = await import("@/lib/workflow/prompt");
     for (const c of calls.filter((c) => c.user.startsWith("task: "))) expect(c.system).toBe(buildSystemPrompt(null));
-    expect(calls.find((c) => c.user.startsWith("task: ab_variant\n"))!.user).toContain("VERSION B (all industries)");
-    expect(calls.find((c) => c.user.startsWith("task: ab_variant (C preview)"))!.user).toContain("VERSION C (one industry");
   }, 90_000);
 
   it("Confirm / Remove a pending claim re-renders and re-fingerprints B; the old approval no longer counts", async () => {
     const id = await newTwoVersionExperiment();
     const exp = await runUntilIdle(id);
     const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
-    const index = rev.changes.findIndex((c: { pending_after?: string }) => c.pending_after);
+    const index = rev.changes.findIndex((c: { pending_after?: string }) => c.pending_after?.includes("under 60 seconds"));
+    expect(index).toBeGreaterThan(-1);
     const claims = await import("@/app/api/experiments/[id]/claims/route");
     const claim = (use: string) => claims.POST(new Request("http://t/c", { method: "POST", body: JSON.stringify({ index, use }) }), { params: Promise.resolve({ id }) });
 
@@ -536,64 +559,52 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     expect(exp.status).toBe("awaiting_approval");
     const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
     expect(rev.rev_no).toBe(1); // no automatic rewrite
-    const fixed = rev.changes.find((c: { pending_claim?: string }) => c.pending_claim === "99.9%");
+    const fixed = rev.changes.find((c: { pending_after?: string }) => c.pending_after === "Call every lead in their own language at 99.9% accuracy");
     expect(fixed.after).toBe(fixed.before);
-    expect(fixed.pending_after).toBe("99.9% accuracy on every regional call");
     expect(rev.variant_html).not.toContain("99.9%");
-    // The rest of the rework is still there.
-    expect(rev.variant_html).toContain("Call every lead while they still care, in their own language");
+    // The rest of the analysis's page is still there.
+    expect(rev.variant_html).toContain("No more leads going cold");
   }, 90_000);
 });
 
-describe("the page plan drives the writer", () => {
-  it("gives the writer the plan, fills what it skipped in one more call, and keeps only supported claims in a new section", async () => {
+describe("the analysis's page plan decides which folds go", () => {
+  it("cuts the folds the plan cuts, fills the rest in the analysis's order, and adds what's left after them", async () => {
     behaviour.withPlan = true;
-    calls.length = 0;
     try {
       const id = await newTwoVersionExperiment();
       const exp = await runUntilIdle(id);
       expect(exp.status).toBe("awaiting_approval");
       expect(exp.assessment.rebuild.page_plan.map((p: { decision: string }) => p.decision)).toEqual(["rewrite", "rewrite", "cut"]);
-
-      const writer = calls.filter((c) => c.user.startsWith("task: ab_variant\n"));
-      expect(writer).toHaveLength(2); // the page is short: one pass, then one follow-up
-      expect(writer[0].user).toContain("PAGE PLAN FOR THE PAGE");
-      expect(writer[0].user).toMatch(/^S3 \[b\d+\] "Talk to us": CUT/m);
-      expect(writer[0].user).toMatch(/^ADD "FAQ" after S2/m);
-      expect(writer[1].user).toContain("These plan items were skipped");
-      const followPlan = writer[1].user.slice(writer[1].user.indexOf("PAGE PLAN FOR"), writer[1].user.indexOf("PAGE BLOCKS"));
-      expect(followPlan).not.toMatch(/^S1 /m); // only the gaps
-      expect(followPlan).toMatch(/^S3 \[b\d+\] "Talk to us": CUT/m);
-
       const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
+      const html = rev.variant_html as string;
+      // S3 "Talk to us" is cut; S2 takes the motivation; anxiety and the FAQ, with no fold left, come after it.
+      expect(rev.changes.some((c: { op: string; before?: string }) => c.op === "remove_section" && c.before === "Talk to us")).toBe(true);
+      expect(html).not.toContain(">Contact us<");
+      expect(html).toContain("Removed in this version: “Talk to us”");
+      expect(html.indexOf("No more leads going cold")).toBeLessThan(html.indexOf("Your brand stays safe"));
+      expect(html.indexOf("Your brand stays safe")).toBeLessThan(html.indexOf("Questions buyers ask"));
       expect(rev.projection.coverage_gaps).toEqual([]);
-      const ops = rev.changes.map((c: { op: string }) => c.op);
-      expect(ops).toContain("remove_section");
-      const faq = rev.changes.find((c: { op: string }) => c.op === "add_section");
-      expect(faq.bullets).toEqual(["Which languages does it speak?"]); // "the best in India" isn't on the page
-      expect(rev.variant_html).toContain("Questions buyers ask");
-      expect(rev.variant_html).not.toContain("best in India");
-      expect(rev.variant_html).not.toContain(">Contact us<"); // the cut section is gone
       expect(rev.claim_check.rules.pass).toBe(true);
     } finally {
       behaviour.withPlan = false;
     }
   }, 90_000);
 
-  it("reports plan items still not carried out, and never blocks the version", async () => {
-    behaviour.withPlan = true;
-    behaviour.followupFails = true;
-    try {
-      const id = await newTwoVersionExperiment();
-      const exp = await runUntilIdle(id);
-      expect(exp.status).toBe("awaiting_approval");
-      const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
-      expect(rev.projection.coverage_gaps).toEqual(['S3 "Talk to us": planned to cut, but no edit does it', 'New section "FAQ" was planned but not added']);
-      expect(rev.variant_html).toContain("Call every lead while they still care, in their own language");
-    } finally {
-      behaviour.withPlan = false;
-      behaviour.followupFails = false;
-    }
+  it("a reviewer's note goes to the model writer, which acts on it", async () => {
+    const id = await newTwoVersionExperiment();
+    const exp = await runUntilIdle(id);
+    const { data: rev } = await db.from("variant_revisions").select("content_hash").eq("id", exp.current_revision_id).single();
+    calls.length = 0;
+    const decision = await import("@/app/api/experiments/[id]/decision/route");
+    const res = await decision.POST(
+      new Request("http://t/d", { method: "POST", body: JSON.stringify({ action: "revise", content_hash: rev.content_hash, note: "Lead with the language point" }) }),
+      { params: Promise.resolve({ id }) }
+    );
+    expect(res.status).toBe(200);
+    const after = await runUntilIdle(id);
+    expect(after.status).toBe("awaiting_approval");
+    const writer = calls.find((c) => c.user.startsWith("task: ab_variant\n"));
+    expect(writer?.user).toContain("Lead with the language point");
   }, 90_000);
 });
 

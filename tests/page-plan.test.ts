@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { extractBlocks, pageFromBlocks, textToBlocks } from "@/lib/workflow/blocks";
 import { applyChanges, liveText, validateChanges, withAddedIds } from "@/lib/workflow/variant";
 import { pageSections, sectionsForPrompt } from "@/lib/workflow/sections";
-import { coverageGaps, sectionGroups } from "@/lib/workflow/generate";
+import { coverageGaps, heroEdits, sectionGroups } from "@/lib/workflow/generate";
 import { RebuildSchema } from "@/lib/workflow/teardown/schemas";
 import { renderArm } from "@/lib/workflow/sandbox";
 import { cleanCopy } from "@/lib/workflow/copy-clean";
@@ -29,6 +29,14 @@ describe("the current page's sections", () => {
       ["S4", "Talk to us", 2],
     ]);
     expect(sectionsForPrompt(s, blocks)).toContain(`S3 [${s[2].heading_id}] "Other use cases" (2 blocks): Collections and renewals.`);
+  });
+
+  it("starts the page at its main heading: the site's header and menu are not a section", () => {
+    const { blocks } = page();
+    const banner = { ...blocks[0], id: "b0", kind: "cta" as const, text: "New model is live. Try it now", order: -1, nav: true };
+    const s = pageSections([banner, ...blocks]);
+    expect(s[0]).toMatchObject({ key: "S1", heading: "Automate lead qualification" });
+    expect(s.flatMap((x) => x.block_ids)).not.toContain("b0");
   });
 
   it("reads the plan the rebuild returns, tolerating loose section names and decisions", () => {
@@ -95,6 +103,40 @@ describe("cutting and adding sections", () => {
     // A banner before the main heading is the site's, not the page's.
     const banner = { ...blocks[0], id: "b0", kind: "paragraph" as const, text: "New model is live", order: -1 };
     expect(v([{ block_id: "b0", op: "rewrite", after: "Qualify every lead", rationale: "" }], [banner, ...blocks]).rejected[0].reason).toMatch(/site's header/);
+  });
+
+  it("refuses edits that only change punctuation, and lines used twice or copied from a button", () => {
+    const { blocks } = page();
+    const title = blocks.find((b) => b.text === "From interest to action")!;
+    const other = blocks.find((b) => b.text === "Other use cases")!;
+    const button = blocks.find((b) => b.text === "Build an agent")!;
+    const v = (cs: Parameters<typeof validateChanges>[0]) => validateChanges(cs, blocks, {});
+    expect(v([{ block_id: title.id, op: "rewrite", after: "From interest – to action!", rationale: "" }]).rejected[0].reason).toMatch(/only punctuation/);
+    const twice = v([
+      { block_id: title.id, op: "rewrite", after: "Secure and auditable", rationale: "" },
+      { block_id: other.id, op: "rewrite", after: "Secure and auditable", rationale: "" },
+    ]);
+    expect(twice.ok).toHaveLength(1);
+    expect(twice.rejected[0].reason).toMatch(/each line appears once/);
+    const copied = v([
+      { block_id: button.id, op: "cta", after: "Build my lead qualifier", rationale: "" },
+      { block_id: title.id, op: "rewrite", after: "Build my lead qualifier", rationale: "" },
+    ]);
+    expect(copied.rejected[0].reason).toMatch(/is a button label/);
+  });
+
+  it("lets the main headline carry a long new promise, and puts the promise in the hero when no edit did", () => {
+    const { blocks } = page();
+    const h1 = blocks.find((b) => b.kind === "heading" && b.level === 1)!;
+    const promise = "Your reps only talk to ready leads – AI voice agents qualify every inbound enquiry instantly";
+    expect(validateChanges([{ block_id: h1.id, op: "rewrite", after: promise, rationale: "" }], blocks, {}).ok).toHaveLength(1);
+    const s = pageSections(blocks);
+    const hero = heroEdits([], blocks, s, { hero: { headline: promise, subhead: "In any Indian language.", score: 40 } });
+    expect(hero.map((e) => [e.block_id, e.after])).toEqual([
+      [h1.id, promise],
+      [blocks.find((b) => b.kind === "paragraph")!.id, "In any Indian language."],
+    ]);
+    expect(heroEdits([{ block_id: h1.id, op: "rewrite" }], blocks, s, { hero: { headline: promise, subhead: "", score: 40 } })).toEqual([]);
   });
 
   it("only cuts a section from its heading", () => {

@@ -8,6 +8,7 @@ import { checkClaimRules } from "./claim-rules";
 import { validateChanges, type AppliedChange } from "./variant";
 import { destinationsForPrompt, type Destinations } from "./destinations";
 import { pageSections, sectionOfBlock, sectionsForPrompt, type PageSection } from "./sections";
+import { composeFromRebuild } from "./compose";
 import type { Rebuild } from "./teardown/schemas";
 
 type RebuildOk = Extract<Rebuild, { status: "ok" }>;
@@ -24,6 +25,25 @@ Sections, in order:
 ${b.sections.map((s, i) => `${i + 1}. ${s.name}\n${s.copy}`).join("\n\n")}
 Claims in version B that are not yet confirmed (pending: give a safe "after" and the claim in "pending_after"):
 ${[...b.open_flags, ...b.auto_flags].map((f) => `- ${f}`).join("\n") || "- none"}`;
+}
+
+/** Edits that put the rebuild's headline and subhead into the hero, for whichever of the two no edit already changed. */
+export function heroEdits(
+  ok: Array<Pick<AppliedChange, "block_id" | "op">>,
+  blocks: Block[],
+  sections: PageSection[],
+  versionB: Pick<RebuildOk, "hero"> | null | undefined
+): Array<{ block_id: string; op: "rewrite"; after: string; rationale: string }> {
+  const h = versionB?.hero;
+  const top = sections[0];
+  if (!h?.headline || !top?.heading_id) return [];
+  const edited = (id: string) => ok.some((c) => c.block_id === id && (c.op === "rewrite" || c.op === "remove_section"));
+  if (ok.some((c) => c.block_id === top.heading_id && c.op === "remove_section")) return [];
+  const out: Array<{ block_id: string; op: "rewrite"; after: string; rationale: string }> = [];
+  if (!edited(top.heading_id)) out.push({ block_id: top.heading_id, op: "rewrite", after: h.headline, rationale: "The new promise (UVP) from the rebuilt page" });
+  const sub = blocks.find((b) => top.block_ids.includes(b.id) && b.kind === "paragraph");
+  if (h.subhead && sub && !edited(sub.id)) out.push({ block_id: sub.id, op: "rewrite", after: h.subhead, rationale: "The new promise's subhead from the rebuilt page" });
+  return out;
 }
 
 function guardOf(opts: { baselineHtml?: string; primaryCtaId: string | null }) {
@@ -81,6 +101,57 @@ Return JSON with 1-8 edits. Every "rewrite" and "cta" edit MUST include the full
   return { changes: ok, summary: data.summary, rejected, usage };
 }
 
+const CardSchema = z.object({
+  sections: z
+    .array(z.object({ id: z.coerce.number(), cards: z.array(z.object({ title: z.string(), description: z.string().default("") })).default([]) }))
+    .default([]),
+});
+
+const isBareQuote = (b: string) => /^\s*[“"]/.test(b) && !/[”"]\s*[–—-]\s*\S/.test(b);
+
+/**
+ * The analysis's bullets as card copy. On the page each bullet sits on a card
+ * or step with a short title and a line under it, but the analysis often
+ * writes bullets as notes or raw customer quotes. One call turns each bullet
+ * into a title and one written sentence, from what the bullet says and nothing
+ * else (the claims check still runs on the result). If the call fails, bare
+ * quotes are dropped rather than shown as copy.
+ */
+export async function cardCopy<T extends { op: string; after?: string; body?: string; bullets?: string[] }>(changes: T[], system: string): Promise<T[]> {
+  const targets = changes.map((c, i) => ({ c, i })).filter(({ c }) => c.op === "add_section" && (c.bullets?.length ?? 0) > 0);
+  if (!targets.length) return changes;
+  const fallback = () => changes.map((c) => (c.op === "add_section" && c.bullets ? { ...c, bullets: c.bullets.filter((b) => !isBareQuote(b)) } : c));
+  try {
+    const { data } = await jsonCall({
+      schema: CardSchema,
+      system,
+      user: `task: card copy
+Each section below is from the rebuilt page. Its bullets go on cards: a short title, and one sentence under it. For every bullet, write the card:
+- "title": 2 to 6 words, the benefit or outcome, sentence case, no quotation marks.
+- "description": one sentence of at most 22 words that says it plainly to the buyer.
+Keep each bullet's meaning and facts. Add no fact, number, customer name or claim that the bullet doesn't have. A customer quote becomes a plain statement of what that customer got, without quotation marks, keeping the customer's name if the bullet names one. No research codes. Same number of cards as bullets, in the same order.
+
+${targets.map(({ c }, k) => `SECTION ${k}: ${c.after}\n${(c.bullets ?? []).map((b) => `- ${b}`).join("\n")}`).join("\n\n")}
+
+JSON: {"sections":[{"id":0,"cards":[{"title":"Calls while intent is fresh","description":"Every new enquiry gets a call within minutes, in the caller's language."}]}]}`,
+      temperature: 0.3,
+      maxTokens: 3000,
+    });
+    const out = [...changes];
+    targets.forEach(({ c, i }, k) => {
+      const cards = data.sections.find((x) => x.id === k)?.cards ?? [];
+      if (cards.length !== c.bullets!.length) {
+        out[i] = { ...c, bullets: c.bullets!.filter((b) => !isBareQuote(b)) };
+        return;
+      }
+      out[i] = { ...c, bullets: cards.map((x) => (x.description.trim() ? `${x.title.trim()} – ${x.description.trim()}` : x.title.trim())) };
+    });
+    return out;
+  } catch {
+    return fallback();
+  }
+}
+
 const RepairSchema = z.object({
   repairs: z.array(z.object({ block_id: z.string(), op: z.string().optional(), after: z.string() })).default([]),
 });
@@ -120,7 +191,17 @@ function safeSection(baselineText: string, c: AppliedChange): AppliedChange | nu
  */
 export async function repairClaims(changes: AppliedChange[], blocks: Block[], system: string): Promise<AppliedChange[]> {
   const baselineText = blocks.map((b) => b.text).join("\n");
-  changes = changes.map((c) => (c.op === "add_section" ? safeSection(baselineText, c) : c)).filter((c): c is AppliedChange => c !== null);
+  // A section replacing a fold keeps that fold's heading when its new headline makes an unsupported claim.
+  const replaced = new Set(changes.filter((c) => c.op === "remove_section").map((c) => c.block_id));
+  const heading = (id?: string) => blocks.find((b) => b.id === id)?.text;
+  changes = changes
+    .map((c) => {
+      if (c.op !== "add_section") return c;
+      const safe = safeSection(baselineText, c);
+      if (safe || !c.target_block_id || !replaced.has(c.target_block_id)) return safe;
+      return safeSection(baselineText, { ...c, after: heading(c.target_block_id) ?? c.after });
+    })
+    .filter((c): c is AppliedChange => c !== null);
   const flagged = changes.map((c, i) => ({ c, i, claims: unsupported(baselineText, c) })).filter((x) => x.claims.length);
   if (!flagged.length) return changes;
   let repairs: z.infer<typeof RepairSchema>["repairs"] = [];
@@ -203,7 +284,7 @@ Follow <ab_variant_mode> exactly: carry version ${label} into ${where}, section 
 
 ${icpForPrompt(opts.icp)}
 Main button today: ${opts.intendedAction}${opts.primaryCtaId ? ` (block [${opts.primaryCtaId}]). Never remove the section that holds it: rewrite that section instead, even where the plan says to cut it.` : ""}
-Each block keeps its job: a button stays a short button label (a "cta" edit, at most 6 words); a card title or list item stays short; a heading over customer logos stays about customers; lines inside an illustration (a sample chat, a mock form) stay as they are. Never edit the site's header, menu or announcement bar. Write a section's longer copy into that section's paragraphs, not into short slots.
+Each block keeps its job: a button stays a short button label (a "cta" edit, at most 6 words); a card title or list item stays short; a heading over customer logos stays about customers; lines inside an illustration (a sample chat, a mock form) stay as they are. Never edit the site's header, menu or announcement bar. Write a section's longer copy into that section's paragraphs, not into short slots. Text under a tab, card or label stays about that tab, card or label (under "Real estate", it is about real estate). Never use the same line twice on the page, and never reuse a button label as a heading or list item. Change only what you mean to change: a line that only gains punctuation is not an edit.
 
 ${destinationsForPrompt(opts.destinations ?? {})}
 
@@ -265,7 +346,31 @@ function gapText(g: ReturnType<typeof coverageGaps>, byKey: Map<string, PageSect
  * the edits are checked against the plan, and one more call fills what was
  * skipped. Anything still missing is reported as a coverage gap.
  */
+/**
+ * The full rework: the analysis's rebuilt page carried onto the live page by
+ * code (composeFromRebuild), section by section, in the analysis's order. A
+ * reviewer's "Request changes" note goes to the model writer instead, since it
+ * has to act on the note.
+ */
 async function reworkVariant(opts: ReworkOpts): Promise<{ changes: AppliedChange[]; summary: string; rejected: unknown[]; usage: LlmUsage; coverage_gaps: string[] }> {
+  if (!opts.feedback) {
+    const composed = await cardCopy(composeFromRebuild({ blocks: opts.blocks, rebuild: opts.versionB, destinations: opts.destinations ?? {}, primaryCtaId: opts.primaryCtaId }), opts.system);
+    if (composed.length) {
+      const { ok, rejected } = validateChanges(composed, opts.blocks, opts.destinations, guardOf(opts));
+      return {
+        changes: await repairClaims(ok, opts.blocks, opts.system),
+        summary: opts.versionB.summary,
+        rejected,
+        usage: { model: "", prompt: 0, completion: 0, ms: 0 },
+        coverage_gaps: [],
+      };
+    }
+  }
+  return writeWithModel(opts);
+}
+
+/** The model writer: edits proposed block by block, following the page plan (used for a reviewer's note). */
+async function writeWithModel(opts: ReworkOpts): Promise<{ changes: AppliedChange[]; summary: string; rejected: unknown[]; usage: LlmUsage; coverage_gaps: string[] }> {
   const sections = pageSections(opts.blocks);
   const byKey = new Map(sections.map((s) => [s.key, s]));
   const outline = sectionsForPrompt(sections, opts.blocks);
@@ -323,5 +428,8 @@ async function reworkVariant(opts: ReworkOpts): Promise<{ changes: AppliedChange
   if (ok.length === 0) {
     throw new Error(`The model proposed no applicable edits (${[...errors, ...rejected.map((r) => r.reason)].join("; ")})`);
   }
+  // The new promise always reaches the hero: when no edit carried it there, the rebuild's own headline and subhead go in.
+  const hero = heroEdits(ok, opts.blocks, sections, opts.versionB);
+  if (hero.length) ok = [...ok, ...validateChanges(hero, opts.blocks, opts.destinations, guardOf(opts)).ok];
   return { changes: await repairClaims(ok, opts.blocks, opts.system), summary, rejected, usage, coverage_gaps: gapText(gaps, byKey) };
 }

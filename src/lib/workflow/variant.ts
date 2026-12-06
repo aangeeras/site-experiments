@@ -3,6 +3,7 @@ import type { Block } from "./blocks";
 import type { Change } from "./schemas";
 import type { Destinations } from "./destinations";
 import { cleanCopy } from "./copy-clean";
+import { siteChrome } from "./sections";
 
 // Applying a variant is deterministic: the LLM proposes block-level edits, and
 // this code applies them to the baseline HTML. No model ever writes HTML.
@@ -13,6 +14,10 @@ export type AppliedChange = Change & {
   kind: Block["kind"];
   href?: string;
   added_id?: string;
+  /** A section added after the others (not taking a fold's place): it borrows only the layout's frame and type. */
+  fresh?: boolean;
+  /** Labels for the section's buttons, by where they lead (a section carried from the analysis). */
+  button_labels?: Record<string, string>;
   /** Who confirmed a pending claim, and when (reviewer action, before approval). */
   confirmed_by?: string;
   confirmed_at?: string;
@@ -55,8 +60,11 @@ export function validateChanges(
   const rejected: Array<{ change: Change; reason: string }> = [];
   const touched = new Set<string>();
   // The site's own header (announcement bar, menu) sits before the page's main heading: not this page's copy.
-  const h1 = blocks.find((b) => b.kind === "heading" && b.level === 1);
-  const chrome = (b: Block) => !!b.nav || (!!h1 && b.order < h1.order);
+  const header = siteChrome(blocks);
+  const chrome = (b: Block) => header.has(b.id);
+  // Button labels may repeat; any other line appears once, and never as a copy of a button label.
+  const buttonLabels = new Set(changes.filter((c) => c.op === "cta" || c.op === "add_cta").map((c) => letters(cleanCopy(c.after))));
+  const usedLines = new Map<string, string>();
   for (const raw of changes) {
     // No research codes, block ids or [NEEDS …] tags in text visitors read.
     const c: Change = {
@@ -79,6 +87,18 @@ export function validateChanges(
     if (slot) {
       rejected.push({ change: c, reason: slot });
       continue;
+    }
+    if ((c.op === "rewrite" || c.op === "add_section") && c.after) {
+      const line = letters(c.after);
+      if (c.op === "rewrite" && buttonLabels.has(line)) {
+        rejected.push({ change: c, reason: `"${c.after}" is a button label; it can't also be ${b.kind} text` });
+        continue;
+      }
+      const twin = usedLines.get(line);
+      if (twin) {
+        rejected.push({ change: c, reason: `same text as the edit to ${twin}; each line appears once` });
+        continue;
+      }
     }
     // One edit per block and kind; added buttons count per destination, added sections per headline.
     const key = `${c.op}:${c.block_id}${c.op === "add_cta" ? `:${c.destination ?? ""}` : c.op === "add_section" ? `:${c.after ?? ""}` : ""}`;
@@ -137,6 +157,7 @@ export function validateChanges(
       href = dest.href;
     }
     touched.add(key);
+    if ((c.op === "rewrite" || c.op === "add_section") && c.after) usedLines.set(letters(c.after), c.block_id);
     // Live copy never carries review flags; a pending claim only lives in pending_after.
     const after = c.after?.replace(FLAG, "").trim();
     const pending = c.pending_after?.replace(FLAG, "").trim();
@@ -154,7 +175,10 @@ export function validateChanges(
   return { ok, rejected };
 }
 
-const words = (x?: string) => (x ?? "").trim().split(/\s+/).filter(Boolean).length;
+/** Words with a letter or digit in them: a dash between two phrases is not a word. */
+const words = (x?: string) => (x ?? "").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+/** Letters and digits only: "Website enquiryJust now" and "Website enquiry – just now" are the same line. */
+const letters = (x?: string) => (x ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
 /**
  * New text must fit the slot it goes into: a button keeps a button label, and a
@@ -165,11 +189,24 @@ const words = (x?: string) => (x ?? "").trim().split(/\s+/).filter(Boolean).leng
 export function slotProblem(c: Change, b: Block): string | null {
   if (c.op !== "rewrite" && c.op !== "cta") return null;
   if (b.kind === "cta" && c.op === "rewrite") return `block ${c.block_id} is a button: change its label with a "cta" edit`;
+  // Changing only punctuation or spacing is not a new message.
+  // (An edit carrying a pending claim may keep today's words as its safe text; it is judged by its claim text too.)
+  const was = letters(b.text);
+  const cosmetic = (t: string) => {
+    const now = letters(t);
+    if (now === was) return "only punctuation or spacing changed: not a real edit";
+    return null;
+  };
+  const texts = [c.after, c.pending_after].filter((t): t is string => !!t);
+  const verdicts = texts.map(cosmetic);
+  if (texts.length && verdicts.every(Boolean)) return verdicts[0];
   const longest = Math.max(words(c.after), words(c.pending_after));
   if (b.kind === "cta" && longest > 6) return `a button label is at most 6 words (got ${longest})`;
   const today = words(b.text);
+  // The page's main headline carries the new promise, and may run longer than today's.
+  if (b.kind === "heading" && b.level === 1) return longest > 25 ? `the main headline is at most 25 words (got ${longest})` : null;
   if (today <= 10) {
-    const limit = Math.max(12, today * 2 + 2);
+    const limit = Math.max(14, today * 2 + 3);
     if (longest > limit) return `too long for its place: ${today} words today, at most ${limit} here (got ${longest})`;
   }
   return null;
@@ -197,7 +234,8 @@ function sectionRun($: cheerio.CheerioAPI, el: Sel): Sel {
   // Main sections start at h1 or h2 (as in pageSections), so the hero's run ends at the first h2.
   const stop = Array.from({ length: Math.max(lvl, 2) }, (_, k) => `h${k + 1}`).join(",");
   const out = [el.get(0)!];
-  for (let n = el.next(); n.length && !n.is(stop) && !n.find(stop).length; n = n.next()) out.push(n.get(0)!);
+  // A section's run ends at the next main heading, or at a reviewer's marker for a removed section.
+  for (let n = el.next(); n.length && !n.is(stop) && !n.find(stop).length && !n.is("[data-xp-note]"); n = n.next()) out.push(n.get(0)!);
   return $(out);
 }
 
@@ -242,86 +280,253 @@ const NOTE_STYLE =
  * structure, with the new headline, body and bullets, and none of the template's
  * own text, ids or images (images become sample boxes for reviewers).
  */
-function newSection($: cheerio.CheerioAPI, template: Sel, c: AppliedChange, id: string): Sel {
-  const isSection = template.length === 1 && (template.is("section") || template.find("[data-xp-id]").length > 1);
-  const sec: Sel = isSection ? template.clone() : $("<section></section>").append(template.length > 1 ? template.clone() : []);
-  sec.find("[data-xp-id]").addBack().removeAttr("data-xp-id").removeAttr("data-xp-changed").removeAttr("data-xp-moved").removeAttr("data-xp-added");
-  sec.find("[id]").addBack().removeAttr("id");
-  sec.find("img, picture, video, canvas, iframe").each((_, m) => {
-    const box = $("<div></div>");
-    box.attr("data-xp-note", "1");
-    box.attr("style", NOTE_STYLE);
-    box.text("Sample image for this section");
-    $(m).replaceWith(box);
+const HEADS = "h1, h2, h3, h4, h5, h6";
+
+/**
+ * A bullet as a card's title and description: "Live transfer – the call moves
+ * to a person" splits at the dash or colon. A quote, or a long line with no
+ * natural title, is a description: it goes under the card's own title.
+ */
+export function splitBullet(b: string): { title?: string; body?: string } {
+  const m = b.match(/^([^“"”:–—]{3,60}?)\s*(?:[–—]|:|\s-)\s+(.{12,})$/);
+  if (m) return { title: m[1].trim(), body: m[2].trim() };
+  if (/^[“"]/.test(b.trim()) || b.split(/\s+/).length > 14) return { body: b };
+  return { title: b };
+}
+
+/** The section's buttons take the analysis's labels for where they lead (the page may link by a relative path). */
+function relabel($: cheerio.CheerioAPI, sec: Sel, labels?: Record<string, string>) {
+  if (!labels || !Object.keys(labels).length) return;
+  const path = (h: string) => h.replace(/^https?:\/\/[^/]+/, "") || "/";
+  sec.find("a[href]").each((_, a) => {
+    const href = $(a).attr("href") ?? "";
+    const hit = Object.entries(labels).find(([to]) => to === href || (href.startsWith("/") && path(to) === href));
+    if (hit && $(a).text().trim()) setText($, $(a), hit[1]);
   });
+}
+
+/**
+ * The words of a section replaced where they stand: its layout, pictures and
+ * illustrations stay. The headline takes the main heading; the body goes right
+ * under it; bullets take the card or step titles (each card keeps its own
+ * illustration) or a plain list. Old titles and text that got no new words go,
+ * and so do cards left without a title and buttons left without a label.
+ */
+/** A list item: a bullet's title in bold, then its description. */
+function listItem($: cheerio.CheerioAPI, b: string, filled?: Set<unknown>): Sel {
+  const li = $("<li></li>");
+  const { title, body } = splitBullet(b);
+  if (title && body) li.append($("<strong></strong>").text(title), $("<span></span>").text(` ${body}`));
+  else li.text(b);
+  filled?.add(li.get(0));
+  return li;
+}
+
+function replaceWords($: cheerio.CheerioAPI, sec: Sel, c: AppliedChange, id: string): Sel {
   const filled = new Set<unknown>();
   const fill = (e: Sel, text: string) => {
     e.text(text);
     filled.add(e.get(0));
   };
-  const heads = sec.find("h1, h2, h3, h4, h5, h6");
-  const bullets = c.bullets ?? [];
-  if (heads.length) fill(heads.first(), c.after ?? "");
-  else sec.prepend($("<h2></h2>").text(c.after ?? ""));
-  const paras = sec.find("p");
-  if (c.body) {
-    if (paras.length) fill(paras.first(), c.body);
-    else sec.append($("<p></p>").text(c.body));
+  // A bullet into a card or step: its title, and its description in the paragraph under the title.
+  // A quote keeps the card's own title above it, so it never stands alone.
+  const placeBullet = (titleEl: Sel, b: string) => {
+    const { title, body } = splitBullet(b);
+    const desc = titleEl.nextAll("p").first();
+    if (title && body && desc.length) {
+      fill(titleEl, title);
+      fill(desc, body);
+    } else if (title && body) {
+      // A card with no line under its title (an icon and a label): the description goes right under it.
+      fill(titleEl, title);
+      const line = $("<span></span>").attr("style", "display:block;margin-top:.35rem;font-size:.875em;opacity:.75;font-weight:400");
+      titleEl.after(line);
+      fill(line, body);
+    } else if (!title && body && desc.length) {
+      filled.add(titleEl.get(0));
+      fill(desc, body);
+    } else fill(titleEl, b);
+  };
+  const heads = sec.find(HEADS);
+  const main = heads.first();
+  if (main.length) fill(main, c.after ?? "");
+  else {
+    const h = $("<h2></h2>");
+    sec.prepend(h);
+    fill(h, c.after ?? "");
   }
-  const list = sec.find("ul, ol").first();
-  if (bullets.length && list.length) {
-    const item = list.children("li").first().clone();
-    list.children("li").remove();
-    for (const b of bullets) {
-      const li = item.length ? item.clone() : $("<li></li>");
-      fill(li, b);
-      list.append(li);
+  const top = filled.size ? $([...filled][0] as never) : sec.children().first();
+  // Body: the paragraph that follows the main heading, or a new one right under it.
+  if (c.body) {
+    const next = top.nextAll("p").first();
+    const near = next.length ? next : top.parent().children("p").first();
+    if (near.length && !near.closest("li").length) fill(near, c.body);
+    else {
+      const p = $("<p></p>");
+      const like = sec.find("p").first().attr("class");
+      if (like) p.attr("class", like);
+      top.after(p);
+      fill(p, c.body);
+    }
+  }
+  const bullets = c.bullets ?? [];
+  // Cards: list items holding more than words (an icon, a title, a picture). Each bullet takes one card's title.
+  const cards = sec
+    .find("li")
+    .filter((_, li) => $(li).children().length > 0 && !!$(li).text().trim() && !$(li).find("li").length && !$(li).find("button, [role=tab]").length)
+    .toArray();
+  const group = cards.length >= 2 ? cards.filter((li) => $(li).parent().is($(cards[0]).parent())) : [];
+  // Cards that hold figures (certifications, stats) are facts about the product, not slots for new bullets.
+  const cardGroup = group.filter((li) => /\d/.test($(li).text())).length * 2 >= group.length && group.length ? [] : group;
+  if (bullets.length && cardGroup.length >= Math.min(2, bullets.length)) {
+    cardGroup.forEach((li, k) => {
+      const card = $(li);
+      if (k >= bullets.length) {
+        card.remove();
+        return;
+      }
+      const title = card.find(HEADS).first().length ? card.find(HEADS).first() : card.find("p, span, strong").filter((_, e) => !!$(e).text().trim() && !$(e).children().length).first();
+      if (title.length) placeBullet(title, bullets[k]);
+      else fill(card, bullets[k]);
+    });
+    if (bullets.length > cardGroup.length) {
+      const last = $(cardGroup[cardGroup.length - 1]);
+      for (const b of bullets.slice(cardGroup.length)) {
+        const li = last.clone();
+        const t = li.find(HEADS).first().length ? li.find(HEADS).first() : li.find("p, span, strong").filter((_, e) => !!$(e).text().trim() && !$(e).children().length).first();
+        if (t.length) fill(t, b);
+        else fill(li, b);
+        last.parent().append(li);
+      }
     }
   } else if (bullets.length) {
-    // No list in the layout: the template's sub-headings carry the bullets.
-    heads.slice(1).each((k, h) => {
-      if (k < bullets.length) fill($(h), bullets[k]);
-    });
-    if (heads.length - 1 < bullets.length) {
-      const ul = $("<ul></ul>");
-      for (const b of bullets.slice(Math.max(0, heads.length - 1))) {
-        const li = $("<li></li>");
-        fill(li, b);
-        ul.append(li);
+    const subs = heads.slice(1).filter((_, h) => !filled.has(h));
+    const plainList = sec
+      .find("ul, ol")
+      .filter((_, l) => $(l).children("li").length > 0 && $(l).children("li").toArray().every((li) => !$(li).find(`${HEADS}, img, svg, p, div`).length))
+      .first();
+    if (subs.length >= Math.min(bullets.length, 2) && subs.length) {
+      subs.each((k, h) => {
+        if (k < bullets.length) placeBullet($(h), bullets[k]);
+      });
+      if (subs.length < bullets.length) {
+        const ul = $("<ul></ul>");
+        for (const b of bullets.slice(subs.length)) {
+          const li = $("<li></li>");
+          fill(li, b);
+          ul.append(li);
+        }
+        $(subs.get(subs.length - 1)!).parent().append(ul);
       }
-      sec.append(ul);
+    } else if (plainList.length) {
+      const item = plainList.children("li").first().clone();
+      plainList.children("li").remove();
+      for (const b of bullets) {
+        const li = item.clone();
+        fill(li, b);
+        plainList.append(li);
+      }
+    } else {
+      const anchor = filled.size ? $([...filled].pop() as never) : top;
+      const ul = $("<ul></ul>");
+      ul.attr("style", "display:grid;gap:.75rem;margin-top:1rem");
+      for (const b of bullets) ul.append(listItem($, b, filled));
+      anchor.after(ul);
     }
   }
-  // Remember which parts held text, so emptied illustration panels can become sample boxes.
-  sec.find("*").each((_, n) => {
-    if ($(n).text().trim()) $(n).attr("data-xp-had-text", "1");
-  });
-  // Clear the template's own words: any leaf element we didn't fill.
-  sec.find("*").each((_, n) => {
-    const e = $(n);
-    if (filled.has(n) || e.is("[data-xp-note]") || e.closest("[data-xp-note]").length) return;
-    if (e.children().length === 0 && e.text().trim() && !e.is("li")) e.remove();
-    else if (e.is("li") && !filled.has(n)) e.remove();
-  });
-  // A panel that held only the template's words (an on-page illustration) is now an
-  // empty shell: show a sample box in its place instead.
-  const holdsFilled = (n: unknown) => [...filled].some((f) => f === n || $(n as never).find(f as never).length > 0);
-  sec.find("[data-xp-had-text]").each((_, n) => {
-    const e = $(n);
-    if (!e.parent().length || e.closest("[data-xp-note]").length) return;
-    if (e.text().trim() || holdsFilled(n)) return;
-    if (e.siblings().toArray().some((x) => filled.has(x as never))) {
-      e.remove(); // a leftover part of a text column we filled: drop it
+  const holds = (e: Sel) => filled.has(e.get(0)) || [...filled].some((f) => e.find(f as never).length > 0);
+  // Old titles with no new words go, with the text that belongs to them; a card left without a title goes whole.
+  sec.find(HEADS).each((_, h) => {
+    const e = $(h);
+    if (filled.has(h) || !e.parent().length) return;
+    const card = e.closest("li");
+    if (card.length && sec.find(card.get(0) as never).length && !holds(card)) {
+      card.remove();
       return;
     }
-    if (e.parents("[data-xp-had-text]").toArray().some((p) => !$(p).text().trim() && !holdsFilled(p))) return; // an emptied ancestor is replaced instead
-    const box = $("<div></div>");
-    box.attr("data-xp-note", "1");
-    box.attr("style", NOTE_STYLE);
-    box.text("Sample image for this section");
-    e.replaceWith(box);
+    let n = e.next();
+    while (n.length && !n.is(HEADS) && !holds(n)) {
+      const nx = n.next();
+      if (n.is("p, ul, ol")) n.remove();
+      n = nx;
+    }
+    e.remove();
   });
-  sec.find("[data-xp-had-text]").removeAttr("data-xp-had-text");
+  // Old text right beside new text (an old card body, an old intro line) goes; words inside illustrations stay.
+  const besideFilled = (n: unknown) => [$(n as never).parent(), $(n as never).parent().parent()].some((a) => a.length && holds(a));
+  sec.find("p, li").each((_, n) => {
+    const e = $(n);
+    if (!e.parent().length || holds(e)) return;
+    if (e.is("li") && !e.parent().children().toArray().some((x) => filled.has(x))) return;
+    if (besideFilled(n)) e.remove();
+  });
+  // Buttons and links left with no label.
+  sec.find("a, button").each((_, n) => {
+    const e = $(n);
+    if (!e.text().trim() && !e.find("img, svg").length) e.remove();
+  });
+  relabel($, sec, c.button_labels);
+  sec.attr("data-xp-id", id);
+  sec.attr("data-xp-added", "1");
+  sec.attr("data-xp-changed", "1");
+  return sec;
+}
+
+/**
+ * A new section in the layout of an existing one. inPlace: it replaces that
+ * section, so its pictures and illustrations stay and only its words change.
+ * Otherwise (a section added after the others) it borrows only the section's
+ * frame and type styles: its heading and intro paragraph, then a list for the
+ * bullets; the pictures, cards and illustrations belong to the section they
+ * came from and stay there.
+ */
+function newSection($: cheerio.CheerioAPI, template: Sel, c: AppliedChange, id: string, inPlace = false): Sel {
+  const isSection = template.length === 1 && (template.is("section") || template.find("[data-xp-id]").length > 1);
+  const sec: Sel = isSection ? template.clone() : $("<section></section>").append(template.length > 1 ? template.clone() : []);
+  sec.find("[data-xp-id]").addBack().removeAttr("data-xp-id").removeAttr("data-xp-changed").removeAttr("data-xp-moved").removeAttr("data-xp-added");
+  sec.find("[id]").addBack().removeAttr("id");
+  if (inPlace) return replaceWords($, sec, c, id);
+
+  let head: Sel = sec.find(HEADS).first();
+  const intro = head.length ? (head.nextAll("p").first().length ? head.nextAll("p").first() : head.parent().children("p").first()) : $();
+  const introClass = intro.attr("class") ?? sec.find("p").first().attr("class");
+  const keep = [head, intro].filter((k) => k.length).map((k) => k.get(0)!);
+  // Everything that neither is, holds, nor sits inside the heading or intro goes.
+  sec
+    .find("*")
+    .toArray()
+    .reverse()
+    .forEach((n) => {
+      if (keep.some((k) => k === n || cheerio.contains(n as never, k as never) || cheerio.contains(k as never, n as never))) return;
+      $(n).remove();
+    });
+  if (!head.length) {
+    head = $("<h2></h2>");
+    sec.prepend(head);
+  }
+  head.text(c.after ?? "");
+  let last: Sel = head;
+  if (c.body) {
+    const p = intro.length ? intro : $("<p></p>");
+    if (!intro.length) {
+      if (introClass) p.attr("class", introClass);
+      head.after(p);
+    }
+    p.text(c.body);
+    last = p;
+  } else if (intro.length) intro.remove();
+  const bullets = c.bullets ?? [];
+  if (bullets.length) {
+    const ul = $("<ul></ul>");
+    ul.attr("style", "list-style:disc;padding-left:1.25rem;margin:1rem auto 0;max-width:42rem;text-align:left;display:grid;gap:.5rem");
+    for (const b of bullets) {
+      const li = listItem($, b);
+      if (introClass) li.attr("class", introClass);
+      ul.append(li);
+    }
+    last.after(ul);
+  }
+  sec.attr("style", `${sec.attr("style") ?? ""};padding-top:3rem;padding-bottom:3rem`.replace(/^;/, ""));
   sec.attr("data-xp-id", id);
   sec.attr("data-xp-added", "1");
   sec.attr("data-xp-changed", "1");
@@ -333,9 +538,12 @@ export function applyChanges(baselineHtml: string, changes: AppliedChange[]): st
   const $ = cheerio.load(baselineHtml);
   // New sections take the layout of their template as it is today, before any edit moves or removes it.
   const built = new Map<number, Sel>();
+  // A new section whose layout section is removed in the same version takes that section's place.
+  const removedHeads = new Set(changes.filter((c) => c.op === "remove_section").map((c) => c.block_id));
+  const replacedHeads = new Set(changes.filter((c) => c.op === "add_section" && !c.fresh && c.target_block_id && removedHeads.has(c.target_block_id)).map((c) => c.target_block_id!));
   for (const [i, c] of changes.entries()) {
     const target = c.op === "add_section" && c.target_block_id ? $(`[data-xp-id="${c.target_block_id}"]`).first() : null;
-    if (target?.length) built.set(i, newSection($, sectionRun($, target), c, added.get(i)!));
+    if (target?.length) built.set(i, newSection($, sectionRun($, target), c, added.get(i)!, !c.fresh && removedHeads.has(c.target_block_id!)));
   }
   for (const [i, c] of changes.entries()) {
     const el = $(`[data-xp-id="${c.block_id}"]`).first();
@@ -361,8 +569,12 @@ export function applyChanges(baselineHtml: string, changes: AppliedChange[]): st
       continue;
     }
     if (c.op === "remove_section") {
-      // The whole section goes; reviewers see a slim marker where it was.
+      // The whole section goes; reviewers see a slim marker where it was, unless a new section took its place.
       const sec = sectionRun($, el);
+      if (replacedHeads.has(c.block_id)) {
+        sec.remove();
+        continue;
+      }
       const marker = $("<div></div>");
       marker.attr("data-xp-id", added.get(i)!);
       marker.attr("data-xp-note", "1");
