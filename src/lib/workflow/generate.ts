@@ -26,6 +26,10 @@ Claims in version B that are not yet confirmed (pending: give a safe "after" and
 ${[...b.open_flags, ...b.auto_flags].map((f) => `- ${f}`).join("\n") || "- none"}`;
 }
 
+function guardOf(opts: { baselineHtml?: string; primaryCtaId: string | null }) {
+  return opts.baselineHtml ? { html: opts.baselineHtml, primaryCtaId: opts.primaryCtaId } : undefined;
+}
+
 export async function generateVariant(opts: {
   blocks: Block[];
   icp: Icp;
@@ -39,6 +43,8 @@ export async function generateVariant(opts: {
   system: string;
   /** The page's two next steps; added buttons may only lead here. */
   destinations?: Destinations;
+  /** The page today: edits that would remove the main button's section are refused. */
+  baselineHtml?: string;
   /** Version B's rebuild: when given, the variant carries it into every section (the full rework). */
   versionB?: RebuildOk | null;
   /** Which version is carried: B (the tested variant) or C (a page previewed only). Default B. */
@@ -68,7 +74,7 @@ Return JSON with 1-8 edits. Every "rewrite" and "cta" edit MUST include the full
     temperature: 0.4,
   });
 
-  const { ok, rejected } = validateChanges(data.changes, opts.blocks, opts.destinations);
+  const { ok, rejected } = validateChanges(data.changes, opts.blocks, opts.destinations, guardOf(opts));
   if (ok.length === 0) {
     throw new Error(`The model proposed no applicable edits (${rejected.map((r) => r.reason).join("; ")})`);
   }
@@ -196,7 +202,7 @@ async function writePart(opts: ReworkOpts, part: { sections: PageSection[]; plan
 Follow <ab_variant_mode> exactly: carry version ${label} into ${where}, section by section, following the page plan below. ${part.note} Keep the page's images; where a section needs a different image, add a "visual_note" describing the sample image.
 
 ${icpForPrompt(opts.icp)}
-Main button today: ${opts.intendedAction}${opts.primaryCtaId ? ` (block [${opts.primaryCtaId}])` : ""}
+Main button today: ${opts.intendedAction}${opts.primaryCtaId ? ` (block [${opts.primaryCtaId}]). Never remove the section that holds it: rewrite that section instead, even where the plan says to cut it.` : ""}
 
 ${destinationsForPrompt(opts.destinations ?? {})}
 
@@ -286,7 +292,7 @@ async function reworkVariant(opts: ReworkOpts): Promise<{ changes: AppliedChange
   done.forEach((r) => add(r.usage));
   let proposed = done.flatMap((r) => r.data.changes);
   const summary = done.map((r) => r.data.summary).filter(Boolean)[0] ?? "";
-  let { ok, rejected } = validateChanges(proposed, opts.blocks, opts.destinations);
+  let { ok, rejected } = validateChanges(proposed, opts.blocks, opts.destinations, guardOf(opts));
 
   // Coverage: one more call, for the plan items no edit carries out (including a part that failed).
   let gaps = coverageGaps(ok, plan, additions, sections);
@@ -306,7 +312,7 @@ async function reworkVariant(opts: ReworkOpts): Promise<{ changes: AppliedChange
         });
         add(r.usage);
         proposed = [...proposed, ...r.data.changes];
-        ({ ok, rejected } = validateChanges(proposed, opts.blocks, opts.destinations));
+        ({ ok, rejected } = validateChanges(proposed, opts.blocks, opts.destinations, guardOf(opts)));
         gaps = coverageGaps(ok, plan, additions, sections);
       } catch {
         // the gaps stay reported

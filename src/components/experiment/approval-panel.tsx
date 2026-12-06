@@ -192,7 +192,7 @@ export function ApprovalPanel({
         <div className="space-y-3 rounded-xl border-2 border-foreground/80 p-4">
           {fc && !fc.passed && (
             <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> The page check failed, so the test can&apos;t start. Request changes.
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> The page check failed (see the checks above), so the test can&apos;t start. Write what to change below and click Request changes for a new After v1.
             </div>
           )}
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -208,7 +208,7 @@ export function ApprovalPanel({
                 . Changing anything afterwards needs a fresh approval.
               </p>
             </div>
-            <Button size="lg" className={BRAND_BUTTON} disabled={!!busy} onClick={() => onDecide("approve", note)}>
+            <Button size="lg" className={BRAND_BUTTON} disabled={!!busy || (!!fc && !fc.passed)} onClick={() => onDecide("approve", note)}>
               {busy === "approve" ? "Starting the test…" : "Approve the whole page"}
             </Button>
           </div>

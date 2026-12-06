@@ -70,6 +70,17 @@ describe("cutting and adding sections", () => {
     expect(live).not.toContain("Removed in this version");
   });
 
+  it("never cuts the section that holds the main button", () => {
+    const { html, blocks } = page();
+    const s = pageSections(blocks);
+    const main = blocks.find((b) => b.kind === "cta" && b.text === "Build an agent")!;
+    const cut = (id: string) => validateChanges([{ block_id: id, op: "remove_section", rationale: "plan: cut" }], blocks, {}, { html, primaryCtaId: main.id });
+    const hero = cut(s[0].heading_id!);
+    expect(hero.ok).toEqual([]);
+    expect(hero.rejected[0].reason).toMatch(/holds the main button/);
+    expect(cut(s[2].heading_id!).ok).toHaveLength(1); // other sections can still go
+  });
+
   it("only cuts a section from its heading", () => {
     const { blocks } = page();
     const para = blocks.find((b) => b.kind === "paragraph")!;

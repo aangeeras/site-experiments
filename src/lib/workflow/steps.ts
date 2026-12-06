@@ -130,6 +130,7 @@ async function versionCPage(exp: Exp, snap: { html: string; blocks: Block[] }, i
       fix: { problem: "", fix: "" },
       system: buildSystemPrompt(readVoc(exp.teardown_request)),
       destinations: destinationsOf(snap.blocks, exp.primary_cta_id),
+      baselineHtml: snap.html,
       versionB: rc,
       label: "C",
     });
@@ -237,6 +238,7 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
     const cPageP = versionB && rc?.status === "ok" && !rc.page ? versionCPage(exp, snap, icp, rc) : Promise.resolve(null);
     const generatedP = generateVariant({
       destinations: destinationsOf(snap.blocks, exp.primary_cta_id),
+      baselineHtml: snap.html,
       versionB,
       blocks: snap.blocks,
       icp,

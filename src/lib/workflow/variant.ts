@@ -36,9 +36,21 @@ export function liveText(c: Pick<Change, "op" | "after" | "pending_after" | "use
 export function validateChanges(
   changes: Change[],
   blocks: Block[],
-  destinations: Destinations = {}
+  destinations: Destinations = {},
+  /** The page today and the main button's block: a section holding that button is never removed. */
+  guard?: { html: string; primaryCtaId: string | null }
 ): { ok: AppliedChange[]; rejected: Array<{ change: Change; reason: string }> } {
   const byId = new Map(blocks.map((b) => [b.id, b]));
+  let page: cheerio.CheerioAPI | null = null;
+  const holdsMainButton = (headingId: string): boolean => {
+    if (!guard?.html || !guard.primaryCtaId) return false;
+    page ??= cheerio.load(guard.html);
+    const el = page(`[data-xp-id="${headingId}"]`).first();
+    if (!el.length) return false;
+    const sel = `[data-xp-id="${guard.primaryCtaId}"]`;
+    const run = sectionRun(page, el);
+    return run.is(sel) || run.find(sel).length > 0;
+  };
   const ok: AppliedChange[] = [];
   const rejected: Array<{ change: Change; reason: string }> = [];
   const touched = new Set<string>();
@@ -82,6 +94,10 @@ export function validateChanges(
     }
     if (c.op === "remove_section" && b.kind !== "heading") {
       rejected.push({ change: c, reason: `remove_section needs a section's heading, not ${b.kind} ${c.block_id}` });
+      continue;
+    }
+    if (c.op === "remove_section" && holdsMainButton(c.block_id)) {
+      rejected.push({ change: c, reason: `this section holds the main button [${guard?.primaryCtaId}]; rewrite it instead of removing it` });
       continue;
     }
     if (c.op === "add_section") {
