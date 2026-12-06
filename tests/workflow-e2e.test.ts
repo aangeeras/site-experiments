@@ -596,3 +596,48 @@ describe("the page plan drives the writer", () => {
     }
   }, 90_000);
 });
+
+describe("After v2 is for an industry and buyer group from the built-in research", () => {
+  it("the answers step takes an industry and buyer group, and After v2 is written for them", async () => {
+    const { personaIcp, findPersona, INDUSTRIES } = await import("@/lib/workflow/personas");
+    // Every industry has both groups, with titles, and maps to a row of the ICP table.
+    for (const ind of INDUSTRIES) {
+      expect(ind.titles.executive.length).toBeGreaterThan(0);
+      expect(ind.titles.champion.length).toBeGreaterThan(0);
+      const { data } = await db.from("icps").select("id").eq("id", ind.icp_id).maybeSingle();
+      expect(data?.id).toBe(ind.icp_id);
+    }
+    expect(findPersona("real-estate:executive")?.industry.name).toBe("Real estate");
+    expect(findPersona("real-estate:boss")).toBeNull();
+    expect(personaIcp("real-estate:champion")!.description).toContain("Director AI & Technology");
+
+    // A page waiting for answers, with a platform button and a sales button.
+    const id = await newTwoVersionExperiment();
+    await db.from("experiments").update({ status: "needs_input", pending_step: null, teardown_request: null }).eq("id", id);
+    const snapRow = (await db.from("page_snapshots").select("blocks").eq("experiment_id", id).single()).data;
+    const build = snapRow.blocks.find((b: { text: string }) => b.text === "Build an agent");
+    const answers = await import("@/app/api/experiments/[id]/answers/route");
+    const send = (body: unknown) => answers.POST(new Request("http://t/a", { method: "POST", body: JSON.stringify(body) }), { params: Promise.resolve({ id }) });
+    // The persona must match its industry's ICP row.
+    expect((await send({ icp_id: "growth-lending", industry: "real-estate:executive", intended_action: 'Click "Build an agent"', primary_cta_id: build.id, voc: { choice: "none" } })).status).toBe(400);
+    const ok = await send({
+      icp_id: "growth-real-estate",
+      industry: "real-estate:executive",
+      intended_action: 'Click "Build an agent"',
+      primary_cta_id: build.id,
+      voc: { choice: "none" },
+      teardown_request: { company_context: "Voice agents for Indian enterprises." },
+    });
+    expect(ok.status).toBe(200);
+    calls.length = 0;
+    const exp = await runUntilIdle(id);
+    expect(exp.status).toBe("awaiting_approval");
+    expect(exp.teardown_request.industry).toBe("real-estate:executive");
+    // After v2's writer got the executive buyers in real estate, with their titles from the research.
+    const c = calls.find((x) => x.user.startsWith("task: rebuild (C"))!;
+    expect(c.user).toMatch(/^task: rebuild \(C, Executive buyers, real estate/);
+    expect(c.user).toContain("Chief AI & Strategy Officer, CTO, CIO, CMO");
+    expect(exp.assessment.rebuild_industry.industry).toEqual({ id: "real-estate:executive", name: "Executive buyers, real estate" });
+  }, 90_000);
+});
+

@@ -14,6 +14,7 @@ import { projectFromChecklist } from "./projection";
 import { rebuildSafely, runTeardown, rescoreChecks, type TeardownInput } from "./teardown/run";
 import { buildSystemPrompt } from "./prompt";
 import { ALL_INDUSTRIES, industryOf } from "./audience";
+import { personaIcp } from "./personas";
 import { destinationsOf } from "./destinations";
 import { rebuildToHtml } from "./rebuild-page";
 import { summarizeHtml } from "./teardown/pages";
@@ -55,7 +56,10 @@ async function load(db: SupabaseClient, id: string) {
   if (error || !exp) throw new Error(`experiment ${id} not found`);
   const { data: snap } = await db.from("page_snapshots").select("*").eq("experiment_id", id).single();
   if (!snap) throw new Error("baseline snapshot missing");
-  const { data: icp } = exp.icp_id ? await db.from("icps").select("*").eq("id", exp.icp_id).single() : { data: null };
+  // After v2's reader: an industry and buyer group from the built-in research,
+  // or (older experiments) a row of the ICP table.
+  const persona = personaIcp(industryOf(exp.teardown_request) ?? "");
+  const { data: icp } = persona ? { data: persona } : exp.icp_id ? await db.from("icps").select("*").eq("id", exp.icp_id).single() : { data: null };
   return { exp: exp as Exp, snap: snap as { html: string; blocks: Block[]; sha256: string; source_note: string }, icp: icp as Icp | null };
 }
 
