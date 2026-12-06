@@ -17,7 +17,7 @@ import { SimulatedMonth, TestPlanPanel, TestRunPanel } from "./test-plan";
 import { SimulatedTest } from "./simulated-test";
 import { BeforeAfter } from "./before-after";
 import { ApprovalPanel } from "./approval-panel";
-import { GROUPS, INDUSTRIES, findPersona, personaIcp, personaId, type BuyerGroup } from "@/lib/workflow/personas";
+import { GROUPS, INDUSTRIES, findPersona, personaId, type BuyerGroup } from "@/lib/workflow/personas";
 import { EngagementView } from "./engagement-view";
 import type { Report } from "@/lib/workflow/report";
 import type { ResearchSummary } from "@/lib/workflow/research";
@@ -256,9 +256,10 @@ export function ExperimentView(props: {
   const ctas: Array<{ id: string; text: string; href?: string }> = exp.detected?.ctas ?? [];
   const icpId: string = exp.icp_id ?? icps[0]?.id ?? "";
   // After v2's reader: an industry and a buyer group from the built-in research.
-  const [industryId, setIndustryId] = useState<string>("real-estate");
-  const [group, setGroup] = useState<BuyerGroup>("executive");
-  const personaKey = personaId(industryId, group);
+  // No preselected reader: the person picks After v2's industry and group.
+  const [industryId, setIndustryId] = useState<string>("");
+  const [group, setGroup] = useState<BuyerGroup | null>(null);
+  const personaKey = industryId && group ? personaId(industryId, group) : "";
   // The main button: the first short one on the page that isn't a sales/contact button (not a banner link).
   const isSales = (t: string) => /\b(contact|talk to|sales|book a (demo|call|meeting)|request a demo|get in touch|speak)\b/i.test(t);
   const mainCta = ctas.find((c) => !isSales(c.text) && c.text.length <= 40) ?? ctas.find((c) => !isSales(c.text)) ?? ctas[0] ?? null;
@@ -415,6 +416,9 @@ export function ExperimentView(props: {
                   aria-label="Industry for After v2"
                   className="min-w-56 rounded-md border border-border bg-background px-2 py-1.5"
                 >
+                  <option value="" disabled>
+                    Choose an industry
+                  </option>
                   {INDUSTRIES.map((ind) => (
                     <option key={ind.id} value={ind.id}>
                       {ind.name}
@@ -422,6 +426,8 @@ export function ExperimentView(props: {
                   ))}
                 </select>
               </label>
+              {industryId && (
+              <>
               <div className="text-sm">
                 Who in {INDUSTRIES.find((i) => i.id === industryId)?.name.toLowerCase()} <span className="text-muted-foreground">(job titles from the built-in research)</span>
               </div>
@@ -440,6 +446,8 @@ export function ExperimentView(props: {
                   </button>
                 ))}
               </div>
+              </>
+              )}
             </div>
 
             {!mainCta && (
@@ -465,7 +473,7 @@ export function ExperimentView(props: {
               <span className="block text-xs text-muted-foreground">For example: a product fact that isn&apos;t on the page, a claim to avoid, an upcoming launch.</span>
             </label>
 
-            <Button type="submit" className={BRAND_BUTTON} disabled={(!mainCta && newCta.trim().length < 2) || !vocChoiceReady(voc) || busy === "answers"}>
+            <Button type="submit" className={BRAND_BUTTON} disabled={!personaKey || (!mainCta && newCta.trim().length < 2) || !vocChoiceReady(voc) || busy === "answers"}>
               {busy === "answers" ? "Starting…" : "Run the teardown"}
             </Button>
           </form>
@@ -473,15 +481,21 @@ export function ExperimentView(props: {
           <p className="text-sm">
             {exp.teardown_request?.industry ? (
               <>
-                After v1: <b>all industries</b> · After v2:{" "}
-                <b>{personaIcp(exp.teardown_request.industry)?.name ?? icps.find((i) => i.id === exp.icp_id)?.name ?? exp.icp_id}</b>
+                After v1: <b>All industries</b> · After v2:{" "}
+                <b>
+                  {(() => {
+                    const p = findPersona(exp.teardown_request.industry);
+                    return p ? `${p.industry.name}, ${GROUPS[p.group].name.toLowerCase()}` : icps.find((i) => i.id === exp.icp_id)?.name ?? exp.icp_id;
+                  })()}
+                </b>
               </>
             ) : (
               <>
                 ICP: <b>{icps.find((i) => i.id === exp.icp_id)?.name ?? exp.icp_id}</b>
               </>
             )}{" "}
-            · Main button: <b>{exp.intended_action}</b> (block [{exp.primary_cta_id}])
+            · Conversion: <b>{exp.intended_action.replace(/^Click /, "a click on ")}</b>{" "}
+            <span className="text-muted-foreground">(the page&apos;s main button, found automatically)</span>
           </p>
         ) : (
           <p className="text-sm text-muted-foreground">Waiting for the page to be read.</p>
