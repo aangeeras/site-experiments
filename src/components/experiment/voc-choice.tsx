@@ -1,13 +1,15 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { AlertTriangle, MessageSquareQuote, Paperclip, X } from "lucide-react";
+import { AlertTriangle, ExternalLink, MessageSquareQuote, Paperclip, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Textarea } from "@/components/ui/textarea";
+import type { ResearchSummary } from "@/lib/workflow/research";
 
-// The first thing in the questions step: tells the user which voice-of-customer
-// analysis the agent will read before writing anything, and lets them keep it,
-// swap in their own for this run, or skip it.
+// The first thing in the questions step: the voice-of-customer research the
+// agent reads before writing anything. The built-in research (a study by
+// Angiras, who built this tool) is the default; whoever runs the tool can
+// use their own analysis for this run instead, or none.
 
 export type VocStatusProp =
   | { connected: false }
@@ -44,7 +46,18 @@ function toBase64(buf: ArrayBuffer): string {
   return btoa(s);
 }
 
-export function VocChoiceField({ status, value, onChange }: { status: VocStatusProp; value: VocChoice; onChange: (v: VocChoice) => void }) {
+export function VocChoiceField({
+  status,
+  value,
+  onChange,
+  summary,
+}: {
+  status: VocStatusProp;
+  value: VocChoice;
+  onChange: (v: VocChoice) => void;
+  /** What the built-in research covers, counted from the file itself. */
+  summary?: ResearchSummary | null;
+}) {
   const file = useRef<HTMLInputElement>(null);
   const [fileErr, setFileErr] = useState<string | null>(null);
   const connected = !!status?.connected && status.ok;
@@ -84,32 +97,48 @@ export function VocChoiceField({ status, value, onChange }: { status: VocStatusP
   return (
     <fieldset className="space-y-3">
       <legend className="mb-2 text-sm font-medium">Voice of customer</legend>
-      <div className="flex items-start gap-3 rounded-lg border border-border bg-muted/40 p-3 text-sm">
-        <MessageSquareQuote className="mt-0.5 h-4 w-4 shrink-0" />
-        {status?.connected && status.ok ? (
-          <p>
-            I&apos;m connected to your voice-of-customer analysis: <b>{status.label}</b>
-            {status.rows !== null ? ` · ${status.rows.toLocaleString()} rows` : ""} · {chars(status.chars)}. I read all of it
-            before I write anything: it goes into my prompt verbatim, and I ground the teardown and every line of the variant in it. You can go with it, or
-            skip it and give me a newer analysis to write from instead.
-          </p>
-        ) : status?.connected ? (
-          <p>
-            I&apos;m connected to a voice-of-customer analysis, but I can&apos;t read it right now:{" "}
-            <span className="text-amber-600">{status.error}</span> Give me an analysis to use for this run, or continue without one.
-          </p>
-        ) : (
-          <p>
-            No voice-of-customer analysis is connected yet, so I&apos;d write from the page and the ICP alone. Paste or attach an analysis to use for this
-            run, or continue without one.
-          </p>
-        )}
-      </div>
       <div className="grid gap-2 sm:grid-cols-3">
-        {option("connected", "Use the connected analysis", connected ? "Read in full before anything is written." : "Not available", !connected)}
-        {option("upload", connected ? "Skip it: use my analysis" : "Use my analysis", "Paste it or attach a file. Used for this run only.")}
-        {option("none", "No voice of customer", "Write from the page and the ICP alone.")}
+        {option("connected", "Use the built-in research", connected ? "Voice-of-customer research by Angiras, who built this tool. Read in full before anything is written." : "Not available", !connected)}
+        {option("upload", "Use your own analysis", "Paste it or attach a file. Used for this run only.")}
+        {option("none", "No voice of customer", "Write from the page alone.")}
       </div>
+      {connected && summary ? (
+        <div className="flex items-start gap-3 rounded-lg border border-border bg-muted/40 p-3 text-sm">
+          <MessageSquareQuote className="mt-0.5 h-4 w-4 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p>
+              <b>The built-in research</b>: a voice-of-customer study by Angiras, who built this tool (deep web research into Indian buyers of AI voice agents,{" "}
+              {summary.date}). What it covers:
+            </p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5">
+              <li>
+                <b>{summary.quotes} buyer quotes</b> from {summary.industries.length} industries: {summary.industries.join(", ")}. {summary.deployed} come from companies
+                already using voice bots.
+              </li>
+              <li>
+                <b>{summary.needs.length} needs</b> shared across industries (e.g. {summary.needs.slice(0, 3).map((n) => n.need.toLowerCase()).join("; ")}).
+              </li>
+              <li>
+                <b>Who buys and who runs it</b>, by job title, per industry (the titles below).
+              </li>
+              <li>
+                <b>Competitors:</b> {summary.vendors} vendors buyers mention ({summary.topVendors.join(", ")}…), plus a positioning study: what competitor pages claim, and which
+                features are unique.
+              </li>
+            </ul>
+            <a href="/research" target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 font-medium underline underline-offset-4">
+              View the research <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+        </div>
+      ) : status?.connected && !status.ok ? (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <span>
+            The built-in research can&apos;t be read right now: <span className="text-amber-700">{status.error}</span> Use your own analysis for this run, or continue without one.
+          </span>
+        </div>
+      ) : null}
       {value.choice === "upload" && (
         <div className="space-y-2">
           {value.file_name ? (

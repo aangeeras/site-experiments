@@ -142,15 +142,8 @@ export function SimulatedTest({ exp, rev, rows, live }: { exp: Any; rev: Any; ro
   return (
     <div className="space-y-4 text-sm">
       <div className="rounded-lg border border-border bg-muted/30 p-3">
-        <div className="font-semibold">How this works</div>
-        <p className="mt-1">We send about {num(rule.n_min_per_arm * 2)} pretend visitors through the same test your real visitors would go through. Nobody opens the page: each visitor is a number the computer counts.</p>
-        <ol className="mt-1 space-y-0.5">
-          <li>① Each visitor is assigned Before or After v1 by the same rule as the real test link, and keeps it.</li>
-          <li>
-            ② Each one clicks a next step or doesn&apos;t, at that page&apos;s click rate: Before {pct(rule.baseline_rate)} (the rate assumed for today), After v1 depending on the run you pick.
-          </li>
-          <li>③ We count visitors and clicks until each page has had {num(rule.n_min_per_arm)} visitors; then the decision rule you approved says who won.</li>
-        </ol>
+        <b>How it works:</b> {num(rule.n_min_per_arm * 2)} pretend visitors, half shown Before and half After v1. Each one clicks or doesn&apos;t at that page&apos;s click rate (Before{" "}
+        {pct(rule.baseline_rate, 0)}; After v1 is set by the run you pick). Then the rule you approved names a winner.
       </div>
 
       <div className="grid gap-2 sm:grid-cols-3">
