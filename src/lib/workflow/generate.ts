@@ -8,6 +8,7 @@ import { checkClaimRules } from "./claim-rules";
 import { validateChanges, type AppliedChange } from "./variant";
 import { destinationsForPrompt, type Destinations } from "./destinations";
 import { pageSections, sectionOfBlock, sectionsForPrompt, type PageSection } from "./sections";
+import { composeFromRebuild } from "./compose";
 import type { Rebuild } from "./teardown/schemas";
 
 type RebuildOk = Extract<Rebuild, { status: "ok" }>;
@@ -139,7 +140,17 @@ function safeSection(baselineText: string, c: AppliedChange): AppliedChange | nu
  */
 export async function repairClaims(changes: AppliedChange[], blocks: Block[], system: string): Promise<AppliedChange[]> {
   const baselineText = blocks.map((b) => b.text).join("\n");
-  changes = changes.map((c) => (c.op === "add_section" ? safeSection(baselineText, c) : c)).filter((c): c is AppliedChange => c !== null);
+  // A section replacing a fold keeps that fold's heading when its new headline makes an unsupported claim.
+  const replaced = new Set(changes.filter((c) => c.op === "remove_section").map((c) => c.block_id));
+  const heading = (id?: string) => blocks.find((b) => b.id === id)?.text;
+  changes = changes
+    .map((c) => {
+      if (c.op !== "add_section") return c;
+      const safe = safeSection(baselineText, c);
+      if (safe || !c.target_block_id || !replaced.has(c.target_block_id)) return safe;
+      return safeSection(baselineText, { ...c, after: heading(c.target_block_id) ?? c.after });
+    })
+    .filter((c): c is AppliedChange => c !== null);
   const flagged = changes.map((c, i) => ({ c, i, claims: unsupported(baselineText, c) })).filter((x) => x.claims.length);
   if (!flagged.length) return changes;
   let repairs: z.infer<typeof RepairSchema>["repairs"] = [];
@@ -284,7 +295,31 @@ function gapText(g: ReturnType<typeof coverageGaps>, byKey: Map<string, PageSect
  * the edits are checked against the plan, and one more call fills what was
  * skipped. Anything still missing is reported as a coverage gap.
  */
+/**
+ * The full rework: the analysis's rebuilt page carried onto the live page by
+ * code (composeFromRebuild), section by section, in the analysis's order. A
+ * reviewer's "Request changes" note goes to the model writer instead, since it
+ * has to act on the note.
+ */
 async function reworkVariant(opts: ReworkOpts): Promise<{ changes: AppliedChange[]; summary: string; rejected: unknown[]; usage: LlmUsage; coverage_gaps: string[] }> {
+  if (!opts.feedback) {
+    const composed = composeFromRebuild({ blocks: opts.blocks, rebuild: opts.versionB, destinations: opts.destinations ?? {}, primaryCtaId: opts.primaryCtaId });
+    if (composed.length) {
+      const { ok, rejected } = validateChanges(composed, opts.blocks, opts.destinations, guardOf(opts));
+      return {
+        changes: await repairClaims(ok, opts.blocks, opts.system),
+        summary: opts.versionB.summary,
+        rejected,
+        usage: { model: "", prompt: 0, completion: 0, ms: 0 },
+        coverage_gaps: [],
+      };
+    }
+  }
+  return writeWithModel(opts);
+}
+
+/** The model writer: edits proposed block by block, following the page plan (used for a reviewer's note). */
+async function writeWithModel(opts: ReworkOpts): Promise<{ changes: AppliedChange[]; summary: string; rejected: unknown[]; usage: LlmUsage; coverage_gaps: string[] }> {
   const sections = pageSections(opts.blocks);
   const byKey = new Map(sections.map((s) => [s.key, s]));
   const outline = sectionsForPrompt(sections, opts.blocks);

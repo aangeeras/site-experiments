@@ -3,12 +3,12 @@
 // in copy a visitor reads. The writer is told so; this removes any that slip
 // through, and keeps the claims check from reading their digits as numbers.
 
-const CODE = String.raw`(?:IN-(?:EDU|HLT|INS|LEN|RE|WLT|[A-Z]{2,4})-\d{1,3}|N(?:0[1-9]|1[0-9]))`;
+const CODE = String.raw`(?:IN-(?:[A-Z][A-Z0-9]{1,3}-)?\d{1,3}|N(?:0[1-9]|1[0-9]))`;
 const BLOCK = String.raw`b\d{1,4}(?:\s*[-–]\s*b\d{1,4})?`;
 const HAS_REF = new RegExp(String.raw`\b(?:${CODE}|${BLOCK})\b|\bpending\b|\bverif(?:y|ication)\b|\bevidence:`, "i");
 const PAREN = /\s*\(([^()]*)\)/g;
 const FLAG = /\s*\[(?:NEEDS|CHECK)[^\]]*\]/gi;
-const BRACKET_CODE = /\s*\[[^\]]*\b(?:IN-[A-Z]{2,4}-\d{1,3}|N(?:0[1-9]|1[0-9]))\b[^\]]*\]/g;
+const BRACKET_CODE = /\s*\[[^\]]*\b(?:IN-(?:[A-Z][A-Z0-9]{1,3}-)?\d{1,3}|N(?:0[1-9]|1[0-9]))\b[^\]]*\]/g;
 const BARE = new RegExp(String.raw`\s*\b${CODE}\b(?:\s*[·,/]\s*\b${CODE}\b)*`, "g");
 
 /**
