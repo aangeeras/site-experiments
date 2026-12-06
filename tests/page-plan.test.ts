@@ -5,6 +5,8 @@ import { pageSections, sectionsForPrompt } from "@/lib/workflow/sections";
 import { coverageGaps, sectionGroups } from "@/lib/workflow/generate";
 import { RebuildSchema } from "@/lib/workflow/teardown/schemas";
 import { renderArm } from "@/lib/workflow/sandbox";
+import { cleanCopy } from "@/lib/workflow/copy-clean";
+import { checkClaimRules } from "@/lib/workflow/claim-rules";
 
 const page = () =>
   extractBlocks(
@@ -166,5 +168,58 @@ describe("splitting a long page for the writer", () => {
     expect(three).toHaveLength(3);
     expect(three.flat().map((s) => s.key)).toEqual(["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"]);
     expect(three.every((g) => g.length > 0)).toBe(true);
+  });
+});
+
+describe("research codes never reach the page", () => {
+  it("takes codes, block ids and notes out of copy, and leaves everything else", () => {
+    expect(cleanCopy("A lead's first call decides win or loss (IN-RE-13).")).toBe("A lead's first call decides win or loss.");
+    expect(cleanCopy("Handles Hindi, Hinglish and code-mix (IN-LEN-15, IN-WLT-08).")).toBe("Handles Hindi, Hinglish and code-mix.");
+    expect(cleanCopy("Trust Center link (b117).")).toBe("Trust Center link.");
+    expect(cleanCopy("Set up in minutes (b71-b85 steps).")).toBe("Set up in minutes.");
+    expect(cleanCopy("Hand off to a live agent (N04).")).toBe("Hand off to a live agent.");
+    expect(cleanCopy("From ₹3/min – lowest in market (pending proof).")).toBe("From ₹3/min – lowest in market.");
+    expect(cleanCopy("Replies fast [NEEDS PROOF: latency]")).toBe("Replies fast");
+    expect(cleanCopy("Replies fast [NEEDS PROOF: latency]", { keepFlags: true })).toBe("Replies fast [NEEDS PROOF: latency]");
+    // Not research codes: kept.
+    expect(cleanCopy("Works with Salesforce (and Zoho), N95 masks, 24/7.")).toBe("Works with Salesforce (and Zoho), N95 masks, 24/7.");
+  });
+
+  it("the claims check doesn't read a code's digits as a number", () => {
+    const base = "Voice agents call every lead.";
+    expect(checkClaimRules(base, [{ block_id: "b1", before: "", after: "Every lead gets a call (IN-RE-13, N04)." }]).hits.filter((h) => h.kind === "number")).toEqual([]);
+    expect(checkClaimRules(base, [{ block_id: "b1", before: "", after: "Calls 3,000 leads at once." }]).hits.some((h) => h.kind === "number")).toBe(true);
+  });
+
+  it("strips codes from edits before they go live", () => {
+    const { blocks } = page();
+    const h = pageSections(blocks)[0].heading_id!;
+    const { ok } = validateChanges([{ block_id: h, op: "rewrite", after: "Call every lead in their language (IN-LEN-15)", rationale: "N05" }], blocks, {});
+    expect(ok[0].after).toBe("Call every lead in their language");
+    expect(ok[0].rationale).toBe("N05"); // codes stay in the rationale
+  });
+});
+
+describe("buttons keep the page's own style", () => {
+  it("a new label goes inside the button's styled markup, and an added button copies the page's sales button", async () => {
+    const { extractBlocks: ex } = await import("@/lib/workflow/blocks");
+    const html =
+      '<html><body><h1>Hero</h1><a href="https://x.test/build"><button class="dark"><span class="glow"></span><span class="label">Build an agent</span></button></a>' +
+      '<nav><a href="/contact-us"><button class="pill"><span class="label">Contact Us</span></button></a></nav></body></html>';
+    const { html: h, blocks } = ex(html, "https://x.test/page");
+    const cta = blocks.find((b) => b.text === "Build an agent")!;
+    const dest = { platform: { href: "https://x.test/build", label: "Build an agent" }, sales: { href: "https://x.test/contact-us", label: "Contact Us" } };
+    const { ok, rejected } = validateChanges(
+      [
+        { block_id: cta.id, op: "cta", after: "Start qualifying leads now", rationale: "" },
+        { block_id: cta.id, op: "add_cta", destination: "sales", after: "Talk to sales", rationale: "" },
+      ],
+      blocks,
+      dest as never
+    );
+    expect(rejected).toEqual([]);
+    const out = applyChanges(h, withAddedIds(h, ok));
+    expect(out).toMatch(/<button class="dark"[^>]*><span class="glow"><\/span><span class="label">Start qualifying leads now<\/span><\/button>/);
+    expect(out).toMatch(/<button class="pill"[^>]*><span class="label">Talk to sales<\/span><\/button>/);
   });
 });

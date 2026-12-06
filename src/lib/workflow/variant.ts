@@ -2,6 +2,7 @@ import * as cheerio from "cheerio";
 import type { Block } from "./blocks";
 import type { Change } from "./schemas";
 import type { Destinations } from "./destinations";
+import { cleanCopy } from "./copy-clean";
 
 // Applying a variant is deterministic: the LLM proposes block-level edits, and
 // this code applies them to the baseline HTML. No model ever writes HTML.
@@ -41,7 +42,15 @@ export function validateChanges(
   const ok: AppliedChange[] = [];
   const rejected: Array<{ change: Change; reason: string }> = [];
   const touched = new Set<string>();
-  for (const c of changes) {
+  for (const raw of changes) {
+    // No research codes, block ids or [NEEDS …] tags in text visitors read.
+    const c: Change = {
+      ...raw,
+      after: cleanCopy(raw.after),
+      pending_after: cleanCopy(raw.pending_after),
+      body: cleanCopy(raw.body),
+      bullets: raw.bullets?.map((x) => cleanCopy(x)).filter(Boolean),
+    };
     const b = byId.get(c.block_id);
     if (!b) {
       rejected.push({ change: c, reason: `unknown block ${c.block_id}` });
@@ -141,6 +150,25 @@ function sectionRun($: cheerio.CheerioAPI, el: Sel): Sel {
   const out = [el.get(0)!];
   for (let n = el.next(); n.length && !n.is(stop) && !n.find(stop).length; n = n.next()) out.push(n.get(0)!);
   return $(out);
+}
+
+/**
+ * Puts new words into an element without losing its inner markup: a button's
+ * label usually sits in a styled <span> (or a <button> inside a link), so the
+ * text goes into the deepest element that holds all of it.
+ */
+function setText($: cheerio.CheerioAPI, el: Sel, text: string) {
+  const whole = el.text().replace(/\s+/g, " ").trim();
+  let target = el;
+  for (;;) {
+    const next = target
+      .children()
+      .toArray()
+      .find((k) => $(k).text().replace(/\s+/g, " ").trim() === whole);
+    if (!next || !whole) break;
+    target = $(next);
+  }
+  target.text(text);
 }
 
 /** The id an added button gets: above every id on the page, in order of the edits. */
@@ -266,15 +294,20 @@ export function applyChanges(baselineHtml: string, changes: AppliedChange[]): st
     if (c.op === "add_cta" && c.href) {
       // A new button to an existing destination, styled like the page's own
       // button to that place when there is one.
-      const model = $(`a[href="${c.href.replace(/"/g, '\\"')}"]`).first();
-      const btn = model.length ? model.clone() : $('<a class="btn"></a>');
-      btn.find("*").remove();
+      // The page may link there by a relative path ("/contact-us") or the full address.
+      const same = (h?: string) => !!h && (h === c.href || (h.startsWith("/") && !!c.href && c.href.replace(/^https?:\/\/[^/]+/, "") === h));
+      const links = $("a[href]").toArray().filter((a) => same($(a).attr("href")));
+      // Prefer one that looks like a button (styled, or holding a <button>) over a plain text link.
+      const model = $(links.find((a) => $(a).find("button").length || /rounded|btn|button/.test($(a).attr("class") ?? "")) ?? links[0]);
+      const btn = links.length ? model.clone() : el.is("a") ? el.clone() : $('<a class="btn"></a>');
+      btn.find("[data-xp-id]").removeAttr("data-xp-id");
+      btn.find("[id]").removeAttr("id");
       btn.attr("href", c.href);
       btn.attr("data-xp-id", added.get(i)!);
       btn.attr("data-xp-added", "1");
       btn.attr("data-xp-changed", "1");
       btn.removeAttr("id");
-      btn.text(liveText(c));
+      setText($, btn, liveText(c));
       el.after(btn);
       continue;
     }
@@ -312,7 +345,7 @@ export function applyChanges(baselineHtml: string, changes: AppliedChange[]): st
     if (c.op === "rewrite" || c.op === "cta") {
       // Replace text but keep the element (and its href/attributes): the CTA
       // destination never changes, which the functional check asserts.
-      el.text(liveText(c));
+      setText($, el, liveText(c));
       el.attr("data-xp-changed", "1");
     } else if (c.op === "move_before" && c.target_block_id) {
       const target = $(`[data-xp-id="${c.target_block_id}"]`).first();

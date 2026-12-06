@@ -12,6 +12,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   if (user instanceof NextResponse) return user;
   const { id } = await ctx.params;
   const url = new URL(req.url);
+  // Only the scroll-together script may run in a preview (see renderArm).
+  const nonce = crypto.randomUUID().replace(/-/g, "");
   const armParam = url.searchParams.get("arm");
   // Version C is a proposal, previewed but never tested: its copy carried into
   // the live page (like B), or, for older experiments, a plain page of its copy.
@@ -21,14 +23,14 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     const rc = (e?.assessment as Teardown | null)?.rebuild_industry;
     if (rc?.status !== "ok") return NextResponse.json({ error: "No version C for this experiment" }, { status: 404 });
     const name = rc.industry?.name ?? "one industry";
-    const headers = { "content-type": "text/html; charset=utf-8", "content-security-policy": sandboxCsp(null), "x-robots-tag": "noindex" };
+    const headers = { "content-type": "text/html; charset=utf-8", "content-security-policy": sandboxCsp(nonce), "x-robots-tag": "noindex" };
     if (rc.page && "changes" in rc.page) {
       const { data: s0 } = await db0.from("page_snapshots").select("html").eq("experiment_id", id).maybeSingle();
       if (s0) {
         const cHtml = applyChanges(s0.html as string, rc.page.changes);
         const cHl = rc.page.changes.map((c) => (c.added_id ?? c.block_id)).filter((b) => /^b\d+$/.test(b));
         return new NextResponse(
-          renderArm({ html: cHtml, experimentId: id, primaryCtaId: null, arm: "C", track: false, label: `PREVIEW · version C · ${name} · proposal, not tested`, highlight: cHl }),
+          renderArm({ html: cHtml, experimentId: id, primaryCtaId: null, arm: "C", track: false, label: `PREVIEW · After v2 · ${name} · proposal, not tested`, highlight: cHl, nonce }),
           { headers }
         );
       }
@@ -52,11 +54,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     if (!rev) return NextResponse.json({ error: "Revision not found" }, { status: 404 });
     html = rev.variant_html;
   }
-  const out = renderArm({ html, experimentId: id, primaryCtaId: null, arm, track: false, label: `PREVIEW · ${arm === "A" ? "A · original page" : "B · new version"} · not tracked`, highlight });
+  const out = renderArm({ html, experimentId: id, primaryCtaId: null, arm, track: false, label: `PREVIEW · ${arm === "A" ? "Before · your page today" : "After v1 · the version we test"} · not tracked`, highlight, nonce });
   return new NextResponse(out, {
     headers: {
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy": sandboxCsp(null),
+      "content-security-policy": sandboxCsp(nonce),
       "x-robots-tag": "noindex",
     },
   });

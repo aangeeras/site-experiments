@@ -51,6 +51,19 @@ export function renderArm(opts: {
       else if (el.length) el.before(`<span id="xp-chg-${i + 1}" style="display:block;scroll-margin-top:160px"></span>`);
     });
   }
+  if (!opts.track && opts.nonce) {
+    // Reviewer previews in step 4: report how far the page is scrolled and accept
+    // "scroll to" from the app, so Before and After can scroll together. The
+    // frame has no same-origin access; this only talks through postMessage.
+    $("body").append(`<script nonce="${opts.nonce}">(function(){var S=null,lock=0;
+function big(e){return e&&e.scrollHeight-e.clientHeight>200}
+function find(){if(S&&big(S))return S;var d=document.scrollingElement;if(big(d))return S=d;var best=null;
+[].forEach.call(document.querySelectorAll("body *"),function(e){var o=getComputedStyle(e).overflowY;if((o=="auto"||o=="scroll")&&big(e)&&(!best||e.scrollHeight>best.scrollHeight))best=e});return S=best||d}
+function ratio(e){var h=e.scrollHeight-e.clientHeight;return h>0?e.scrollTop/h:0}
+document.addEventListener("scroll",function(ev){if(Date.now()<lock)return;var t=ev.target===document?document.scrollingElement:ev.target;if(!big(t))return;S=t;parent.postMessage({xp:"scroll",r:ratio(t)},"*")},true);
+addEventListener("message",function(ev){var d=ev.data;if(!d||d.xp!=="scrollTo")return;var e=find();lock=Date.now()+400;e.scrollTo({top:d.r*(e.scrollHeight-e.clientHeight),behavior:"instant"})});
+addEventListener("load",function(){parent.postMessage({xp:"scroll",r:ratio(find())},"*")})})();</script>`);
+  }
   if (opts.label) {
     $("body").prepend(
       `<div style="position:fixed;bottom:12px;right:12px;z-index:2147483647;font:12px ui-monospace,monospace;background:#111;color:#fff;padding:6px 10px;border-radius:6px;opacity:.85">${opts.label}</div>`

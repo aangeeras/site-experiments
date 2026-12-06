@@ -10,6 +10,7 @@ import { checkClaimRules } from "../claim-rules";
 import { destinationsForPrompt, type Destinations } from "../destinations";
 import { pageSections, sectionsForPrompt } from "../sections";
 import { icpForPrompt, type Icp } from "../assess";
+import { cleanCopy } from "../copy-clean";
 
 // Runs the teardown (phase 1) as separate calls (A, B, C in batches,
 // synthesis), then the rebuild (phase 2). Every call gets the same system
@@ -314,7 +315,7 @@ ${who}
 Now do phase 2 for this version: rebuild this page's copy, following <phase_2_rebuild> (with <uvp_method>, <editing_method> and <feature_sections>), <calls_to_action>, <assignment_rules> and <grounding>. Return ONLY the rebuild JSON below, nothing else. Put each section's copy in "copy" as one string, with labelled lines (Headline:, Subhead:, Body:, Bullets:, CTA:, Proof:). Every CTA leads to "platform" or "sales". Scores are out of 50.
 JSON: {"summary":"...","audience":"...","hypothesis":"If we ... for ..., then ... will increase because ...","cta_plan":{"lead":"platform|sales","platform_label":"...","sales_label":"...","placement":"..."},"page_plan":[{"section":"S1","job_today":"hero","decision":"rewrite","new_job":"hero","position":1,"note":"..."},{"section":"S4","job_today":"value","decision":"repurpose","new_job":"motivation","position":2,"note":"..."},{"section":"S8","job_today":"none","decision":"cut","new_job":"","position":"","note":"..."}],"additions":[{"slot":"FAQ","layout_from":"S7","after":"S9"}],"sections":[{"name":"Hero","copy":"Headline: ...\\nSubhead: ...\\nCTA: ...\\nProof: ...","notes":"..."}],"hero":{"headline":"...","subhead":"...","score":42},"hero_alternatives":[{"headline":"...","subhead":"...","score":40,"hypothesis":"..."}],"after_click":"...","open_flags":["[NEEDS PROOF: ...]"]}`;
 
-  const { data, usage } = await jsonCall({
+  const { data: raw, usage } = await jsonCall({
     schema: RebuildSchema,
     system: input.system,
     user: `task: ${task}\n\n${user}`,
@@ -324,6 +325,15 @@ JSON: {"summary":"...","audience":"...","hypothesis":"If we ... for ..., then ..
   });
   models.push(usage.model);
   const baselineText = input.blocks.map((b) => b.text).join("\n");
+  // Research codes and block ids stay in notes; the copy keeps only its [NEEDS PROOF] markers.
+  const keep = { keepFlags: true };
+  const data: RebuildOutput = {
+    ...raw,
+    sections: raw.sections.map((x) => ({ ...x, copy: cleanCopy(x.copy, keep) })),
+    hero: { ...raw.hero, headline: cleanCopy(raw.hero.headline, keep), subhead: cleanCopy(raw.hero.subhead, keep) },
+    hero_alternatives: raw.hero_alternatives.map((h) => ({ ...h, headline: cleanCopy(h.headline, keep), subhead: cleanCopy(h.subhead, keep) })),
+    cta_plan: raw.cta_plan && { ...raw.cta_plan, platform_label: cleanCopy(raw.cta_plan.platform_label), sales_label: cleanCopy(raw.cta_plan.sales_label) },
+  };
   return {
     status: "ok",
     ...data,

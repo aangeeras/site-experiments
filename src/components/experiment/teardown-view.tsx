@@ -65,7 +65,12 @@ function Table({ head, rows }: { head: string[]; rows: React.ReactNode[][] }) {
   );
 }
 
-export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: string }) {
+/**
+ * Step 3: the teardown of the current page. With `compact` (experiments with
+ * After v1 and After v2), the rebuilt pages and the hypothesis are shown in
+ * step 4 instead, next to the pages themselves.
+ */
+export function TeardownView({ t, experimentId, compact = false }: { t: Teardown; experimentId: string; compact?: boolean }) {
   const s = t.synthesis;
   // With versions B and C, the test is version B as a whole (its hypothesis), not fix #1.
   const fullRework = !!t.rebuild_industry && t.rebuild?.status === "ok" && t.hypothesis === t.rebuild.hypothesis;
@@ -79,7 +84,7 @@ export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: s
       {/* Overview */}
       <div className="flex flex-wrap items-end gap-6">
         <div>
-          <div className="text-xs text-muted-foreground">Overall checklist score</div>
+          <div className="text-xs text-muted-foreground">{compact ? "Before · your page today" : "Overall checklist score"}</div>
           <div className="text-4xl font-semibold tabular-nums">
             {pctText(t.rollup.overall.pct)}
             <span className="ml-2 text-base font-normal text-muted-foreground">
@@ -144,11 +149,15 @@ export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: s
         </ol>
       </div>
 
-      <div className="rounded-lg border border-border p-3 text-sm">
-        {fullRework ? <b>Hypothesis tested (version B, the whole reworked page):</b> : <b>Hypothesis (A/B test of fix #{t.chosen_fix.rank}):</b>} {t.hypothesis}
-      </div>
+      {!compact && (
+        <>
+          <div className="rounded-lg border border-border p-3 text-sm">
+            {fullRework ? <b>Hypothesis tested (version B, the whole reworked page):</b> : <b>Hypothesis (A/B test of fix #{t.chosen_fix.rank}):</b>} {t.hypothesis}
+          </div>
 
-      <RebuildView t={t} experimentId={experimentId} />
+          <RebuildView t={t} experimentId={experimentId} />
+        </>
+      )}
 
       <div className="space-y-2">
         <Fold title={`Scorecard: ${t.checks.length} checks (${t.rollup.overall.scored} scored, ${t.rollup.overall.na} N/A)`}>
