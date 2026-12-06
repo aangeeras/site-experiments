@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { analyze, type Analysis, type DecisionRule } from "./stats";
-import { SCENARIOS } from "./simulate";
+import { SCENARIO_NAMES, scenarioFor, type ScenarioName } from "./simulate";
 import type { Assessment, Findings } from "./schemas";
 import type { Projection } from "./projection";
 
@@ -56,7 +56,9 @@ export async function loadReport(db: SupabaseClient, id: string): Promise<Report
     label:
       g.source === "real"
         ? "REAL visitors"
-        : (SCENARIOS as Record<string, { label: string }>)[g.scenario ?? ""]?.label ?? `SYNTHETIC: ${g.scenario}`,
+        : SCENARIO_NAMES.includes(g.scenario as ScenarioName)
+          ? scenarioFor(g.scenario as ScenarioName, rule).label
+          : `SIMULATED: ${g.scenario}`,
     analysis: analyze(g.A, g.B, rule),
   }));
 

@@ -1,27 +1,53 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { armFor } from "./assign";
+import { detectableLift, type DecisionRule } from "./stats";
 
 // Labelled synthetic traffic. Uses the real assignment function, stores every
 // row with source='synthetic' and the scenario name, and uses a seeded PRNG so
 // a scenario always produces the same data. Never mixed with real traffic.
+// Sized from the experiment's test plan (see scenarioFor).
 
-export const SCENARIOS = {
-  clear: {
-    label: "SYNTHETIC: clear win for B",
-    visitors: 9000,
-    true_rate: { A: 0.05, B: 0.08 },
-    seed: 1,
-    expect: "ship_b",
-  },
-  inconclusive: {
-    label: "SYNTHETIC: inconclusive (small true lift)",
-    visitors: 9000,
-    true_rate: { A: 0.05, B: 0.054 },
-    seed: 2,
-    expect: "inconclusive",
-  },
-} as const;
-export type ScenarioName = keyof typeof SCENARIOS;
+export const SCENARIO_NAMES = ["clear", "inconclusive"] as const;
+export type ScenarioName = (typeof SCENARIO_NAMES)[number];
+
+export type Scenario = {
+  label: string;
+  visitors: number;
+  true_rate: { A: number; B: number };
+  lift: number;
+  seed: number;
+  expect: "ship_b" | "inconclusive";
+};
+
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+/**
+ * The two demo datasets, generated from the experiment's own test plan (its
+ * planned visitors and baseline click rate) rather than fixed numbers:
+ *  - clear: B's true lift is large enough that this many visitors catch it
+ *    almost always (95% power), so the planned test shows a clear win;
+ *  - inconclusive: B's true lift is a quarter of what this many visitors can
+ *    detect, so the planned test can't tell A and B apart.
+ */
+export function scenarioFor(name: ScenarioName, rule: DecisionRule): Scenario {
+  const n = rule.n_min_per_arm;
+  const lift =
+    name === "clear" ? detectableLift(rule.baseline_rate, n, rule.alpha, 0.95) : Math.max(0.01, detectableLift(rule.baseline_rate, n, rule.alpha, 0.8) / 4);
+  const visitors = n * 2;
+  const A = rule.baseline_rate;
+  const B = Math.min(1, A * (1 + lift));
+  return {
+    label:
+      name === "clear"
+        ? `SIMULATED: clear win (B truly +${pct(lift)}, ${visitors.toLocaleString("en-US")} visitors)`
+        : `SIMULATED: inconclusive (B truly +${pct(lift)}, ${visitors.toLocaleString("en-US")} visitors)`,
+    visitors,
+    true_rate: { A, B },
+    lift,
+    seed: name === "clear" ? 1 : 2,
+    expect: name === "clear" ? "ship_b" : "inconclusive",
+  };
+}
 
 function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -34,8 +60,8 @@ function mulberry32(seed: number) {
   };
 }
 
-export async function simulateScenario(db: SupabaseClient, experimentId: string, name: ScenarioName) {
-  const s = SCENARIOS[name];
+export async function simulateScenario(db: SupabaseClient, experimentId: string, name: ScenarioName, rule: DecisionRule) {
+  const s = scenarioFor(name, rule);
   // Re-running a scenario replaces its rows (idempotent).
   await db.from("events").delete().eq("experiment_id", experimentId).eq("source", "synthetic").eq("scenario", name);
   await db.from("assignments").delete().eq("experiment_id", experimentId).eq("source", "synthetic").eq("scenario", name);

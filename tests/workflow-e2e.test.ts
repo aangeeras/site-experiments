@@ -192,4 +192,37 @@ describe("the workflow with the merged system prompt", () => {
     const { VOC_PROMPT } = await import("@/lib/workflow/teardown/voc-prompt");
     expect(sys).not.toContain(VOC_PROMPT);
   }, 60_000);
+
+  it("lets the test plan change before approval, and makes the old approval useless", async () => {
+    const id = await newExperiment();
+    const exp = await runUntilIdle(id);
+    expect(exp.status).toBe("awaiting_approval");
+    // Default plan: ~2,000 visitors a month, 2% clicking, decide after 2,000 visitors.
+    expect(exp.decision_rule.plan).toEqual({ monthly_visitors: 2000, planned_visitors: 2000, baseline_rate: 0.02 });
+    expect(exp.decision_rule.n_min_per_arm).toBe(1000);
+    const { data: before } = await db.from("variant_revisions").select("content_hash").eq("id", exp.current_revision_id).single();
+
+    const plan = await import("@/app/api/experiments/[id]/plan/route");
+    const call = (body: unknown) =>
+      plan.POST(new Request("http://t/plan", { method: "POST", body: JSON.stringify(body) }), { params: Promise.resolve({ id }) });
+    const res = await call({ monthly_visitors: 3000, planned_visitors: 6000, baseline_rate: 0.03 });
+    expect(res.status).toBe(200);
+    const { data: after } = await db.from("experiments").select("decision_rule").eq("id", id).single();
+    expect(after.decision_rule.n_min_per_arm).toBe(3000);
+    expect(after.decision_rule.metric).toBe(exp.decision_rule.metric);
+    const { data: rev } = await db.from("variant_revisions").select("content_hash").eq("id", exp.current_revision_id).single();
+    expect(rev.content_hash).not.toBe(before.content_hash);
+
+    // Approving what was shown before the plan changed is refused; the new plan's hash works.
+    const decision = await import("@/app/api/experiments/[id]/decision/route");
+    const decide = (content_hash: string) =>
+      decision.POST(new Request("http://t/d", { method: "POST", body: JSON.stringify({ action: "approve", content_hash }) }), { params: Promise.resolve({ id }) });
+    expect((await decide(before.content_hash)).status).toBe(409);
+    expect((await decide(rev.content_hash)).status).toBe(200);
+    const { data: active } = await db.from("experiments").select("status").eq("id", id).single();
+    expect(active.status).toBe("active");
+
+    // Once approved, the plan is locked.
+    expect((await call({ monthly_visitors: 2000, planned_visitors: 2000, baseline_rate: 0.02 })).status).toBe(409);
+  }, 60_000);
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyze, makeDecisionRule, newcombeDiffCI, normInv, probBBeatsA, sampleSizePerArm } from "@/lib/workflow/stats";
+import { analyze, DEFAULT_PLAN, detectableLift, makeDecisionRule, newcombeDiffCI, normInv, probBBeatsA, sampleSizePerArm, simulateOutcomes, weeksToRun } from "@/lib/workflow/stats";
 
 describe("stats", () => {
   it("normInv matches known quantiles", () => {
@@ -55,5 +55,39 @@ describe("stats", () => {
     expect(analyze({ exposures: n, conversions: Math.round(n * 0.05) }, { exposures: n, conversions: Math.round(n * 0.08) }, rule).verdict).toBe("ship_b");
     expect(analyze({ exposures: n, conversions: Math.round(n * 0.08) }, { exposures: n, conversions: Math.round(n * 0.05) }, rule).verdict).toBe("keep_a");
     expect(analyze({ exposures: n, conversions: Math.round(n * 0.05) }, { exposures: n, conversions: Math.round(n * 0.052) }, rule).verdict).toBe("inconclusive");
+  });
+
+  it("sizes the rule from the test plan: ~2,000 visitors a month at a 2% click rate by default", () => {
+    const rule = makeDecisionRule({ metric: "m", conversion_event: "e" });
+    expect(rule.plan).toEqual(DEFAULT_PLAN);
+    expect(rule.n_min_per_arm).toBe(1000);
+    expect(rule.baseline_rate).toBe(0.02);
+    expect(weeksToRun(rule)).toBeCloseTo(4.3, 1);
+    // 1,000 per arm at 2% can only reliably (80%) catch roughly a doubling.
+    expect(rule.mde_relative).toBeGreaterThan(0.9);
+    expect(rule.mde_relative).toBeLessThan(1.3);
+    expect(sampleSizePerArm(0.02, rule.mde_relative)).toBeLessThanOrEqual(1000);
+    const bigger = makeDecisionRule({ metric: "m", conversion_event: "e", plan: { planned_visitors: 8000 } });
+    expect(bigger.n_min_per_arm).toBe(4000);
+    expect(bigger.mde_relative).toBeLessThan(rule.mde_relative);
+  });
+
+  it("detectable lift inverts the sample-size formula", () => {
+    const lift = detectableLift(0.05, 3800);
+    expect(lift).toBeGreaterThan(0.28);
+    expect(lift).toBeLessThan(0.32);
+  });
+
+  it("simulated tests: ~5% false wins with no effect, and catch a doubling most of the time", () => {
+    const rule = makeDecisionRule({ metric: "m", conversion_event: "e" });
+    const none = simulateOutcomes(rule, 0);
+    expect(none.runs).toBe(1000);
+    expect(none.ship_b + none.keep_a + none.inconclusive).toBe(1000);
+    expect(none.ship_b / 1000).toBeGreaterThan(0.02);
+    expect(none.ship_b / 1000).toBeLessThan(0.09);
+    const double = simulateOutcomes(rule, 1);
+    expect(double.ship_b / 1000).toBeGreaterThan(0.75);
+    // Seeded: the same inputs give the same answer.
+    expect(simulateOutcomes(rule, 0.3)).toEqual(simulateOutcomes(rule, 0.3));
   });
 });
