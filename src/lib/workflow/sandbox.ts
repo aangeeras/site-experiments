@@ -42,7 +42,7 @@ export function renderArm(opts: {
     $("head").append(
       // New versions (B, C): what changed, in green. Before (A): what will change, a light red dashed outline.
       opts.arm !== "A"
-        ? `<style data-xp-highlight>${sel}{outline:3px solid #16a34a!important;outline-offset:4px;border-radius:4px;background-color:rgba(22,163,74,.12)!important;scroll-margin-top:160px}</style>`
+        ? `<style data-xp-highlight>${sel}{outline:3px solid #16a34a!important;outline-offset:4px;border-radius:4px;box-shadow:0 0 0 8px rgba(22,163,74,.18)!important;scroll-margin-top:160px}</style>`
         : `<style data-xp-highlight>${sel}{outline:2px dashed #dc2626!important;outline-offset:4px;border-radius:4px;scroll-margin-top:160px}</style>`
     );
     opts.highlight.forEach((id, i) => {

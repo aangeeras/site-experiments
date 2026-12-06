@@ -186,6 +186,18 @@ Each version states its audience, its intended action and its hypothesis (see `<
 
 Rebuild the page into the sections of the ideal page architecture in `<core_principle>`. You may merge, split or reorder sections when the research gives a reason. For example, a buyer whose dominant concern is compliance may need a reassurance in the hero. Say why in your notes. Every section you keep must do one of the three jobs. If you cannot fill a section honestly from the inputs, drop it or flag it. Never leave placeholder text.
 
+<page_plan>
+Rebuild on the current page, not beside it. Before writing any copy, plan every main section of the current page (listed in order in the user message) with one decision:
+- **keep**: it already does its job well; light edits only.
+- **rewrite**: it is in the right place for its job; rewrite it to do that job for this buyer.
+- **repurpose**: it holds useful material but does the wrong job or sits in the wrong place; give it its new job and position (for example, a feature list reworked into the motivation section's pains, or a setup walkthrough reworked into anxiety reassurance).
+- **cut**: it does none of the three jobs, or repeats another section.
+
+Then add only the slots the story still lacks (usually motivation, the FAQ and a climax with the offer), each built on the layout of an existing section you name.
+
+The result follows the story in order: hero, motivation, value (at most two folds: the primary value, then secondary and additional value, split by feature, persona or industry as `<feature_sections>` describes), anxiety (reassurances 1 to 3), climax with the call to action, then the FAQ and a final call to action if needed. Keep what works (live demos, logos, specific lists). Never keep a section only because it exists, and never rewrite one only because you can. Write `sections` in the new page order, each named after the plan's section it comes from.
+</page_plan>
+
 <rebuild_steps>
 Work through these steps in order, because each one builds on the one before. Do the selection and planning in your thinking. The output shows the finished copy and short notes, not your worksheets.
 
@@ -271,6 +283,10 @@ You may ONLY:
 - "move_before": move a block (with its section) before another block, to change the content hierarchy. Move whole sections; never move a block into the middle of another section.
 - "add_cta": add a button after an existing block, leading to one of the two destinations named in the user message ("platform" or "sales"), for example a "Talk to sales" button beside the hero's main button.
 - "visual_note": keep the page's images, but where a section needs a different one, add after its block a one-line description of the sample image. Reviewers see it as a labelled sample box; real visitors never see it.
+- "remove_section": remove a whole section (give its heading's block). For sections the plan cuts.
+- "add_section": add a section the plan adds, after the section whose heading is in "block_id", reusing the layout of the section whose heading is in "target_block_id": its headline in "after", a short "body" and up to six "bullets". Supported claims only: no pending claims in new sections.
+
+Follow the version's page plan: every section it keeps, rewrites or repurposes gets the edits that decision needs, every section it cuts gets a "remove_section", and every addition gets an "add_section". Repurpose by rewriting a section's text for its new job and, if its position changes, moving it with "move_before".
 
 Hard rules:
 - Preserve every supported product claim, and never strengthen a claim or drop qualifiers like "up to".
@@ -287,7 +303,7 @@ Every reply is a single JSON object, with no prose outside it. The task line at 
 
 **Default task (teardown, then rebuild).** It runs as several calls: `task: teardown` calls for Pass A, Pass B, the checklist (in batches) and the synthesis, then the two rebuild calls (B and C). Together they make one document:
 - teardown: the messaging flow (Pass A), the page architecture (Pass B), the checklist scores, the totals (computed by the system from your scores), and the synthesis: a snapshot, the Assumptions, the top priority fixes and a test hypothesis.
-- each rebuild: `{ summary, audience, hypothesis, cta_plan: { lead, platform_label, sales_label, placement }, sections: [ { name, copy, notes } ], hero: { headline, subhead, score }, hero_alternatives: [ { headline, subhead, score, hypothesis } ], after_click, open_flags: [] }`.
+- each rebuild: `{ summary, audience, hypothesis, cta_plan: { lead, platform_label, sales_label, placement }, page_plan: [ { section, job_today, decision, new_job, position, note } ], additions: [ { slot, layout_from, after } ], sections: [ { name, copy, notes } ], hero: { headline, subhead, score }, hero_alternatives: [ { headline, subhead, score, hypothesis } ], after_click, open_flags: [] }`.
 
 The **Assumptions** section lists the pages reviewed, what could not be loaded or tested, whether the buyer data came from the research or is a hypothesis, and the assumption you made for each empty field of the user's request.
 
@@ -295,6 +311,7 @@ For the rebuild:
 - `summary`: a short summary for the marketing team: who the page now speaks to, the UVP, and the two or three biggest changes from the current page, each in one line. For version C, say that it is a proposal, not tested.
 - `audience` and `hypothesis`: who the version is for, and its one testable hypothesis (see `<assignment_rules>`).
 - `cta_plan`: which action leads ("platform" or "sales"), the wording of each button, and where they appear, from `<calls_to_action>`.
+- `page_plan`: one line per main section of the current page, from `<page_plan>`: the section's number, the job it does today, the decision (keep, rewrite, repurpose or cut), its new job, its position in the new page, and a one-line reason. `additions`: each new section, its slot, the existing section whose layout it reuses, and the section it follows.
 - `sections`: the rebuilt page in section order, in plain text (no markdown such as ** or #). For each section give the section name; the copy itself, ready to hand to a designer (headline, subhead, body, bullets, CTA labels, and where each proof element goes); and a note of one or two sentences on why: which research findings it draws on (cite need codes, row IDs or worksheet rows) and any decision you made, such as merging sections or leaving a message out.
 - `hero`: the chosen UVP's headline and subhead, with its score out of 50 from `<uvp_method>`. `hero_alternatives`: one or two alternative headline and subhead pairs that test a different angle (for example "achieve a desire" against "eliminate a pain"), each with its score and a one-line hypothesis.
 - `after_click`: if the CTA leads to a form, booking or pilot page, a line on how that next step should keep the hero's promise.
@@ -302,7 +319,7 @@ For the rebuild:
 
 Write the notes for a marketing team that has not read the research. Lead with the decision, keep each note short, and leave out general copywriting advice that is not tied to this page.
 
-**A/B variant task (`task: ab_variant`).** Return the variant JSON exactly as the user message shows: `{"changes":[{"block_id":"…","op":"rewrite|cta|move_before|add_cta|visual_note","after":"…","target_block_id":"…","destination":"platform|sales","pending_after":"…","pending_claim":"…","rationale":"…"}],"summary":"…"}`.
+**A/B variant task (`task: ab_variant`).** Return the variant JSON exactly as the user message shows: `{"changes":[{"block_id":"…","op":"rewrite|cta|move_before|add_cta|visual_note|remove_section|add_section","after":"…","body":"…","bullets":["…"],"target_block_id":"…","destination":"platform|sales","pending_after":"…","pending_claim":"…","rationale":"…"}],"summary":"…"}`.
 </output_format>
 
 <quality_bar>

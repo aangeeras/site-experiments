@@ -7,6 +7,7 @@ import { z } from "zod";
 import { checkClaimRules } from "./claim-rules";
 import { validateChanges, type AppliedChange } from "./variant";
 import { destinationsForPrompt, type Destinations } from "./destinations";
+import { pageSections, sectionOfBlock, sectionsForPrompt, type PageSection } from "./sections";
 import type { Rebuild } from "./teardown/schemas";
 
 type RebuildOk = Extract<Rebuild, { status: "ok" }>;
@@ -42,7 +43,7 @@ export async function generateVariant(opts: {
   versionB?: RebuildOk | null;
   /** Which version is carried: B (the tested variant) or C (a page previewed only). Default B. */
   label?: "B" | "C";
-}): Promise<{ changes: AppliedChange[]; summary: string; rejected: unknown[]; usage: LlmUsage }> {
+}): Promise<{ changes: AppliedChange[]; summary: string; rejected: unknown[]; usage: LlmUsage; coverage_gaps?: string[] }> {
   if (opts.versionB) return reworkVariant({ ...opts, versionB: opts.versionB });
 
   const { data, usage } = await jsonCall({
@@ -85,6 +86,24 @@ function unsupported(baselineText: string, c: AppliedChange): string[] {
   return [...new Set(hits.filter((h) => h.kind !== "name").map((h) => h.token))];
 }
 
+/** Whether a piece of new copy holds a claim the current page doesn't support. */
+function claimIn(baselineText: string, text: string): boolean {
+  return checkClaimRules(baselineText, [{ block_id: "new", before: "", after: text }]).hits.some((h) => h.kind !== "name");
+}
+
+/**
+ * A new section keeps only supported claims, without asking the model again:
+ * unsupported bullets and body sentences are dropped, and a section whose
+ * headline itself makes an unsupported claim is not added at all.
+ */
+function safeSection(baselineText: string, c: AppliedChange): AppliedChange | null {
+  if (!c.after || claimIn(baselineText, c.after)) return null;
+  const sentences = (c.body ?? "").match(/[^.!?]+[.!?]*\s*/g) ?? [];
+  const body = sentences.filter((x) => !claimIn(baselineText, x)).join("").trim();
+  const bullets = (c.bullets ?? []).filter((x) => !claimIn(baselineText, x));
+  return { ...c, body: body || undefined, bullets };
+}
+
 /**
  * The writer sometimes puts a claim straight into the live text instead of
  * "pending_after". Rather than letting the claims check reject the edit (and
@@ -95,6 +114,7 @@ function unsupported(baselineText: string, c: AppliedChange): string[] {
  */
 export async function repairClaims(changes: AppliedChange[], blocks: Block[], system: string): Promise<AppliedChange[]> {
   const baselineText = blocks.map((b) => b.text).join("\n");
+  changes = changes.map((c) => (c.op === "add_section" ? safeSection(baselineText, c) : c)).filter((c): c is AppliedChange => c !== null);
   const flagged = changes.map((c, i) => ({ c, i, claims: unsupported(baselineText, c) })).filter((x) => x.claims.length);
   if (!flagged.length) return changes;
   let repairs: z.infer<typeof RepairSchema>["repairs"] = [];
@@ -127,32 +147,174 @@ JSON: {"repairs":[{"block_id":"b5","op":"rewrite","after":"safe text"}]}`,
   return out.filter((c): c is AppliedChange => c !== null);
 }
 
-/** The full rework: version B carried into the live page, section by section (see <ab_variant_mode>). */
-async function reworkVariant(opts: Parameters<typeof generateVariant>[0] & { versionB: RebuildOk }): Promise<{ changes: AppliedChange[]; summary: string; rejected: unknown[]; usage: LlmUsage }> {
-  const { data, usage } = await jsonCall({
+type ReworkOpts = Parameters<typeof generateVariant>[0] & { versionB: RebuildOk };
+type PlanEntry = RebuildOk["page_plan"][number];
+type Addition = RebuildOk["additions"][number];
+
+const EDIT_FORMAT = `Return JSON. Every "rewrite", "cta" and "add_cta" edit MUST include the full new text in "after" (supported claims only), as plain text with no markdown. For a pending claim, also give "pending_after" and "pending_claim". A "visual_note" gives, in "after", a one-line description of the sample image, placed after the block it belongs to. "remove_section" names the section's heading block. "add_section" names, in "block_id", the heading of the section it goes after and, in "target_block_id", the heading of the section whose layout it uses; "after" is its headline, "body" a short paragraph and "bullets" up to six short items. Example:
+{"changes":[{"block_id":"b5","op":"rewrite","after":"Call every lead while they still care, in their own language","rationale":"Hero: N01, N05"},{"block_id":"b7","op":"cta","after":"Build your lead-qualification agent","rationale":"platform CTA"},{"block_id":"b7","op":"add_cta","destination":"sales","after":"Talk to sales","rationale":"decision-makers want a conversation first"},{"block_id":"b14","op":"rewrite","after":"Your agent calls every new enquiry within minutes.","pending_after":"Your agent calls every new enquiry in under 60 seconds.","pending_claim":"calls within 60 seconds","rationale":"N01"},{"block_id":"b40","op":"move_before","target_block_id":"b15","rationale":"proof before features"},{"block_id":"b22","op":"visual_note","after":"Call transcript in Hinglish, with the qualified fields highlighted","rationale":"show the language claim"},{"block_id":"b99","op":"remove_section","rationale":"plan: cut S8"},{"block_id":"b109","op":"add_section","target_block_id":"b12","after":"Questions buyers ask before going live","body":"Straight answers on languages, your CRM and consent.","bullets":["Which languages does it speak?","Does it work with our CRM?"],"rationale":"plan: add FAQ after S9"}],"summary":"one sentence"}`;
+
+/** Splits the page's sections into up to three runs of similar size, in page order. */
+export function sectionGroups(sections: PageSection[]): PageSection[][] {
+  const total = sections.reduce((n, s) => n + s.block_ids.length, 0);
+  const parts = total <= 120 || sections.length < 4 ? 1 : total <= 240 ? 2 : 3;
+  const groups: PageSection[][] = [];
+  let cur: PageSection[] = [];
+  let size = 0;
+  for (const s of sections) {
+    cur.push(s);
+    size += s.block_ids.length;
+    if (groups.length < parts - 1 && size >= (total / parts) * (groups.length + 1)) {
+      groups.push(cur);
+      cur = [];
+    }
+  }
+  if (cur.length) groups.push(cur);
+  return groups;
+}
+
+function planLine(p: PlanEntry, s: PageSection | undefined): string {
+  return `${p.section}${s?.heading_id ? ` [${s.heading_id}]` : ""} "${(s?.heading ?? "").slice(0, 80)}": ${p.decision.toUpperCase()}${p.new_job ? `; new job: ${p.new_job}` : ""}${p.position ? `; position: ${p.position}` : ""}${p.note ? `; ${p.note}` : ""}`;
+}
+
+function additionLine(a: Addition, byKey: Map<string, PageSection>): string {
+  const after = a.after ? byKey.get(a.after) : undefined;
+  const layout = a.layout_from ? byKey.get(a.layout_from) : undefined;
+  return `ADD "${a.slot}" after ${a.after ?? "?"}${after?.heading_id ? ` [${after.heading_id}]` : ""}, layout from ${a.layout_from ?? "?"}${layout?.heading_id ? ` [${layout.heading_id}]` : ""}`;
+}
+
+/** One call of the writer, for one part of the page. */
+async function writePart(opts: ReworkOpts, part: { sections: PageSection[]; plan: PlanEntry[]; additions: Addition[]; outline: string; byKey: Map<string, PageSection>; note: string; whole: boolean }) {
+  const label = opts.label ?? "B";
+  const ids = new Set(part.sections.flatMap((s) => s.block_ids));
+  const blocks = opts.blocks.filter((b) => ids.has(b.id));
+  const where = part.whole ? "this page" : `this part of the page (${part.sections[0].key} to ${part.sections[part.sections.length - 1].key}; other parts are written separately, so edit only the blocks below)`;
+  return jsonCall({
     schema: VariantSchema,
     system: opts.system,
     user: `task: ab_variant${opts.label === "C" ? " (C preview)" : ""}
-Follow <ab_variant_mode> exactly: carry version ${opts.label ?? "B"} into this page, section by section, rewriting every section that version ${opts.label ?? "B"} changes (the hero is only the start). Expect many edits, typically 15-40. Keep the page's images; where a section needs a different image, add a "visual_note" describing the sample image.
+Follow <ab_variant_mode> exactly: carry version ${label} into ${where}, section by section, following the page plan below. ${part.note} Keep the page's images; where a section needs a different image, add a "visual_note" describing the sample image.
 
 ${icpForPrompt(opts.icp)}
 Main button today: ${opts.intendedAction}${opts.primaryCtaId ? ` (block [${opts.primaryCtaId}])` : ""}
 
 ${destinationsForPrompt(opts.destinations ?? {})}
 
-${versionForPrompt(opts.versionB, opts.label ?? "B")}
-${opts.feedback ? `\nFEEDBACK ON THE PREVIOUS VARIANT (must be addressed):\n${opts.feedback}\nPrevious edits: ${JSON.stringify((opts.previous ?? []).map((c) => ({ block_id: c.block_id, op: c.op, after: c.after })))}\n` : ""}
-PAGE BLOCKS (the live page; edit these, in their places):
-${blocksForPrompt(opts.blocks, 400)}
+${versionForPrompt(opts.versionB, label)}
 
-Return JSON. Every "rewrite", "cta" and "add_cta" edit MUST include the full new text in "after" (supported claims only), as plain text with no markdown. For a pending claim, also give "pending_after" and "pending_claim". A "visual_note" gives, in "after", a one-line description of the sample image, placed after the block it belongs to. Example:
-{"changes":[{"block_id":"b5","op":"rewrite","after":"Call every lead while they still care, in their own language","rationale":"Hero: N01, N05"},{"block_id":"b7","op":"cta","after":"Build your lead-qualification agent","rationale":"platform CTA"},{"block_id":"b7","op":"add_cta","destination":"sales","after":"Talk to sales","rationale":"decision-makers want a conversation first"},{"block_id":"b14","op":"rewrite","after":"Your agent calls every new enquiry within minutes.","pending_after":"Your agent calls every new enquiry in under 60 seconds.","pending_claim":"calls within 60 seconds","rationale":"N01"},{"block_id":"b40","op":"move_before","target_block_id":"b15","rationale":"proof before features"},{"block_id":"b22","op":"visual_note","after":"Call transcript in Hinglish, with the qualified fields highlighted","rationale":"show the language claim"}],"summary":"one sentence"}`,
+THE WHOLE PAGE TODAY (main sections in order; "move_before" may target any of these headings):
+${part.outline}
+
+PAGE PLAN FOR ${part.whole ? "THE PAGE" : "THIS PART"} (do every item):
+${part.plan.map((p) => planLine(p, part.byKey.get(p.section))).join("\n") || "- (no plan entries)"}
+${part.additions.map((a) => additionLine(a, part.byKey)).join("\n")}
+${opts.feedback ? `\nFEEDBACK ON THE PREVIOUS VARIANT (must be addressed):\n${opts.feedback}\nPrevious edits: ${JSON.stringify((opts.previous ?? []).filter((c) => ids.has(c.block_id)).map((c) => ({ block_id: c.block_id, op: c.op, after: c.after })))}\n` : ""}
+PAGE BLOCKS (the live page; edit these, in their places):
+${blocksForPrompt(blocks, 400)}
+
+${EDIT_FORMAT}`,
     temperature: 0.3,
-    maxTokens: 14_000,
+    maxTokens: part.whole ? 14_000 : 9_000,
   });
-  const { ok, rejected } = validateChanges(data.changes, opts.blocks, opts.destinations);
-  if (ok.length === 0) {
-    throw new Error(`The model proposed no applicable edits (${rejected.map((r) => r.reason).join("; ")})`);
+}
+
+/**
+ * Plan items the edits don't carry out: a section to rewrite or repurpose with
+ * no rewrite in it, a section to cut that isn't removed, an addition not added.
+ */
+export function coverageGaps(changes: Array<Pick<AppliedChange, "block_id" | "op">>, plan: PlanEntry[], additions: Addition[], sections: PageSection[]) {
+  const byKey = new Map(sections.map((s) => [s.key, s]));
+  const plans: PlanEntry[] = [];
+  const adds: Addition[] = [];
+  for (const p of plan) {
+    const s = byKey.get(p.section);
+    if (!s || p.decision === "keep") continue;
+    if (p.decision === "cut") {
+      if (s.heading_id && !changes.some((c) => c.op === "remove_section" && c.block_id === s.heading_id)) plans.push(p);
+    } else if (!changes.some((c) => (c.op === "rewrite" || c.op === "cta") && s.block_ids.includes(c.block_id))) {
+      plans.push(p);
+    }
   }
-  return { changes: await repairClaims(ok, opts.blocks, opts.system), summary: data.summary, rejected, usage };
+  const added = changes.filter((c) => c.op === "add_section").map((c) => sectionOfBlock(sections, c.block_id)?.key ?? "");
+  for (const a of additions) {
+    const i = added.indexOf(a.after ?? "") >= 0 ? added.indexOf(a.after ?? "") : added.length ? 0 : -1;
+    if (i >= 0) added.splice(i, 1);
+    else adds.push(a);
+  }
+  return { plan: plans, additions: adds };
+}
+
+function gapText(g: ReturnType<typeof coverageGaps>, byKey: Map<string, PageSection>): string[] {
+  return [
+    ...g.plan.map((p) => `${p.section} "${(byKey.get(p.section)?.heading ?? "").slice(0, 60)}": planned to ${p.decision}, but no edit does it`),
+    ...g.additions.map((a) => `New section "${a.slot}" was planned but not added`),
+  ];
+}
+
+/**
+ * The full rework: version B carried into the live page, following the
+ * rebuild's page plan (see <page_plan> and <ab_variant_mode>). A long page is
+ * written in up to three parts at once, each seeing only its own sections; then
+ * the edits are checked against the plan, and one more call fills what was
+ * skipped. Anything still missing is reported as a coverage gap.
+ */
+async function reworkVariant(opts: ReworkOpts): Promise<{ changes: AppliedChange[]; summary: string; rejected: unknown[]; usage: LlmUsage; coverage_gaps: string[] }> {
+  const sections = pageSections(opts.blocks);
+  const byKey = new Map(sections.map((s) => [s.key, s]));
+  const outline = sectionsForPrompt(sections, opts.blocks);
+  const plan = opts.versionB.page_plan ?? [];
+  const additions = opts.versionB.additions ?? [];
+  const groups = plan.length ? sectionGroups(sections) : [sections];
+  const whole = groups.length === 1;
+  const usage: LlmUsage = { model: "", prompt: 0, completion: 0, ms: 0 };
+  const add = (u: LlmUsage) => {
+    usage.model ||= u.model;
+    usage.prompt = (usage.prompt ?? 0) + (u.prompt ?? 0);
+    usage.completion = (usage.completion ?? 0) + (u.completion ?? 0);
+    usage.ms = Math.max(usage.ms, u.ms);
+  };
+  const partOf = (g: PageSection[]) => {
+    const keys = new Set(g.map((s) => s.key));
+    return { sections: g, plan: plan.filter((p) => keys.has(p.section)), additions: additions.filter((a) => keys.has(a.after ?? "") || (!byKey.has(a.after ?? "") && g === groups[groups.length - 1])), outline, byKey, whole };
+  };
+  const results = await Promise.allSettled(
+    groups.map((g) => writePart(opts, { ...partOf(g), note: whole ? "Expect many edits, typically 15-40; the hero is only the start." : "Expect many edits in this part." }))
+  );
+  const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason instanceof Error ? r.reason.message : String(r.reason)] : []));
+  const done = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+  if (!done.length) throw new Error(errors[0] ?? "the writer failed");
+  done.forEach((r) => add(r.usage));
+  let proposed = done.flatMap((r) => r.data.changes);
+  const summary = done.map((r) => r.data.summary).filter(Boolean)[0] ?? "";
+  let { ok, rejected } = validateChanges(proposed, opts.blocks, opts.destinations);
+
+  // Coverage: one more call, for the plan items no edit carries out (including a part that failed).
+  let gaps = coverageGaps(ok, plan, additions, sections);
+  if (gaps.plan.length + gaps.additions.length) {
+    const keys = new Set([...gaps.plan.map((p) => p.section), ...gaps.additions.map((a) => a.after ?? "")]);
+    const gapSections = sections.filter((s) => keys.has(s.key));
+    if (gapSections.length) {
+      try {
+        const r = await writePart(opts, {
+          sections: gapSections,
+          plan: gaps.plan,
+          additions: gaps.additions,
+          outline,
+          byKey,
+          whole: false,
+          note: "These plan items were skipped: carry out each one now, and only these.",
+        });
+        add(r.usage);
+        proposed = [...proposed, ...r.data.changes];
+        ({ ok, rejected } = validateChanges(proposed, opts.blocks, opts.destinations));
+        gaps = coverageGaps(ok, plan, additions, sections);
+      } catch {
+        // the gaps stay reported
+      }
+    }
+  }
+  if (ok.length === 0) {
+    throw new Error(`The model proposed no applicable edits (${[...errors, ...rejected.map((r) => r.reason)].join("; ")})`);
+  }
+  return { changes: await repairClaims(ok, opts.blocks, opts.system), summary, rejected, usage, coverage_gaps: gapText(gaps, byKey) };
 }

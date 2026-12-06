@@ -84,6 +84,8 @@ describe("version C as a page", () => {
       summary: "s",
       audience: "",
       hypothesis: "",
+      page_plan: [],
+      additions: [],
       sections: [
         { name: "Hero", copy: "Headline: Turn every enquiry into a site visit\nSubhead: For developers\nCTA: Talk to our team | Build your agent", notes: "" },
         { name: "Value", copy: "Headline: Qualify on what matters\nBullets: Budget; BHK; Locality", notes: "" },

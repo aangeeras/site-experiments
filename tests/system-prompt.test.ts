@@ -117,6 +117,10 @@ describe("the agent's system prompt", () => {
     for (const s of ["**Read on**", "**Build an agent**", "**Talk to sales**", "no other destinations", "Decide from the analysis", "a click on either action"]) expect(cta).toContain(s);
     const p2 = section("phase_2_rebuild");
     for (const s of ["**Version B, all industries**", "**Version C, one industry**", "previewed but not tested"]) expect(p2).toContain(s);
+    const plan = section("page_plan");
+    for (const s of ["Rebuild on the current page, not beside it.", "**keep**", "**rewrite**", "**repurpose**", "**cut**", "at most two folds", "Never keep a section only because it exists"]) expect(plan).toContain(s);
+    const ab = section("ab_variant_mode");
+    for (const s of ['"remove_section"', '"add_section"', "Follow the version's page plan"]) expect(ab).toContain(s);
   });
 
   it("has one grounding block with the merged rules", () => {
