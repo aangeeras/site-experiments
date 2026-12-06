@@ -58,6 +58,9 @@ export function validateChanges(
   // The site's own header (announcement bar, menu) sits before the page's main heading: not this page's copy.
   const header = siteChrome(blocks);
   const chrome = (b: Block) => header.has(b.id);
+  // Button labels may repeat; any other line appears once, and never as a copy of a button label.
+  const buttonLabels = new Set(changes.filter((c) => c.op === "cta" || c.op === "add_cta").map((c) => letters(cleanCopy(c.after))));
+  const usedLines = new Map<string, string>();
   for (const raw of changes) {
     // No research codes, block ids or [NEEDS …] tags in text visitors read.
     const c: Change = {
@@ -80,6 +83,18 @@ export function validateChanges(
     if (slot) {
       rejected.push({ change: c, reason: slot });
       continue;
+    }
+    if ((c.op === "rewrite" || c.op === "add_section") && c.after) {
+      const line = letters(c.after);
+      if (c.op === "rewrite" && buttonLabels.has(line)) {
+        rejected.push({ change: c, reason: `"${c.after}" is a button label; it can't also be ${b.kind} text` });
+        continue;
+      }
+      const twin = usedLines.get(line);
+      if (twin) {
+        rejected.push({ change: c, reason: `same text as the edit to ${twin}; each line appears once` });
+        continue;
+      }
     }
     // One edit per block and kind; added buttons count per destination, added sections per headline.
     const key = `${c.op}:${c.block_id}${c.op === "add_cta" ? `:${c.destination ?? ""}` : c.op === "add_section" ? `:${c.after ?? ""}` : ""}`;
@@ -138,6 +153,7 @@ export function validateChanges(
       href = dest.href;
     }
     touched.add(key);
+    if ((c.op === "rewrite" || c.op === "add_section") && c.after) usedLines.set(letters(c.after), c.block_id);
     // Live copy never carries review flags; a pending claim only lives in pending_after.
     const after = c.after?.replace(FLAG, "").trim();
     const pending = c.pending_after?.replace(FLAG, "").trim();
@@ -156,6 +172,8 @@ export function validateChanges(
 }
 
 const words = (x?: string) => (x ?? "").trim().split(/\s+/).filter(Boolean).length;
+/** Letters and digits only: "Website enquiryJust now" and "Website enquiry – just now" are the same line. */
+const letters = (x?: string) => (x ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
 /**
  * New text must fit the slot it goes into: a button keeps a button label, and a
@@ -166,6 +184,17 @@ const words = (x?: string) => (x ?? "").trim().split(/\s+/).filter(Boolean).leng
 export function slotProblem(c: Change, b: Block): string | null {
   if (c.op !== "rewrite" && c.op !== "cta") return null;
   if (b.kind === "cta" && c.op === "rewrite") return `block ${c.block_id} is a button: change its label with a "cta" edit`;
+  // Changing only punctuation or spacing is not a new message.
+  // (An edit carrying a pending claim may keep today's words as its safe text; it is judged by its claim text too.)
+  const was = letters(b.text);
+  const cosmetic = (t: string) => {
+    const now = letters(t);
+    if (now === was) return "only punctuation or spacing changed: not a real edit";
+    return null;
+  };
+  const texts = [c.after, c.pending_after].filter((t): t is string => !!t);
+  const verdicts = texts.map(cosmetic);
+  if (texts.length && verdicts.every(Boolean)) return verdicts[0];
   const longest = Math.max(words(c.after), words(c.pending_after));
   if (b.kind === "cta" && longest > 6) return `a button label is at most 6 words (got ${longest})`;
   const today = words(b.text);

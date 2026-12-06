@@ -105,6 +105,26 @@ describe("cutting and adding sections", () => {
     expect(v([{ block_id: "b0", op: "rewrite", after: "Qualify every lead", rationale: "" }], [banner, ...blocks]).rejected[0].reason).toMatch(/site's header/);
   });
 
+  it("refuses edits that only change punctuation, and lines used twice or copied from a button", () => {
+    const { blocks } = page();
+    const title = blocks.find((b) => b.text === "From interest to action")!;
+    const other = blocks.find((b) => b.text === "Other use cases")!;
+    const button = blocks.find((b) => b.text === "Build an agent")!;
+    const v = (cs: Parameters<typeof validateChanges>[0]) => validateChanges(cs, blocks, {});
+    expect(v([{ block_id: title.id, op: "rewrite", after: "From interest – to action!", rationale: "" }]).rejected[0].reason).toMatch(/only punctuation/);
+    const twice = v([
+      { block_id: title.id, op: "rewrite", after: "Secure and auditable", rationale: "" },
+      { block_id: other.id, op: "rewrite", after: "Secure and auditable", rationale: "" },
+    ]);
+    expect(twice.ok).toHaveLength(1);
+    expect(twice.rejected[0].reason).toMatch(/each line appears once/);
+    const copied = v([
+      { block_id: button.id, op: "cta", after: "Build my lead qualifier", rationale: "" },
+      { block_id: title.id, op: "rewrite", after: "Build my lead qualifier", rationale: "" },
+    ]);
+    expect(copied.rejected[0].reason).toMatch(/is a button label/);
+  });
+
   it("only cuts a section from its heading", () => {
     const { blocks } = page();
     const para = blocks.find((b) => b.kind === "paragraph")!;
