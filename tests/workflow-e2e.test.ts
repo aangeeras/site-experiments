@@ -37,9 +37,29 @@ vi.mock("@/lib/llm", () => ({
         top_fixes: [{ rank: 1, problem: "Hero hides the outcome", fix: "Lead with calling every lead", draft_copy: "", checks: ["1.1"], pillar: "Value" }],
         hypothesis: "If we lead with calling every lead, demo bookings will increase because buyers lose leads to slow first calls (N01).",
       };
+    } else if (u.startsWith("task: rebuild (C")) {
+      if (behaviour.rebuildFails) throw new Error("provider overloaded");
+      data = {
+        summary: "A page for real-estate sales teams. A proposal, not tested.",
+        audience: "Sales heads at Indian developers and brokers",
+        hypothesis: "If we lead with booked site visits for real-estate teams, then next-step clicks will increase because buyers judge AI on site visits (IN-RE-04).",
+        cta_plan: { lead: "sales", platform_label: "Build your site-visit agent", sales_label: "Talk to our real-estate team", placement: "Sales button in the hero and after the site-visit section" },
+        sections: [
+          { name: "Hero", copy: "Headline: Turn every property enquiry into a booked site visit\nSubhead: Voice agents that qualify on budget, BHK and locality\nCTA: Talk to our real-estate team | Build your site-visit agent", notes: "IN-RE-04" },
+          { name: "Motivation", copy: "Headline: No more leads lost after the campaign spike\nBody: Every enquiry gets a call.", notes: "IN-RE-01" },
+          { name: "Value", copy: "Headline: Qualify on what matters\nBullets: Budget; BHK; Locality; Timeline", notes: "IN-RE-02" },
+        ],
+        hero: { headline: "Turn every property enquiry into a booked site visit", subhead: "Voice agents that qualify on budget, BHK and locality", score: 44 },
+        hero_alternatives: [],
+        after_click: "",
+        open_flags: [],
+      };
     } else if (u.startsWith("task: rebuild")) {
       if (behaviour.rebuildFails) throw new Error("provider overloaded");
       data = {
+        audience: "Business buyers in any industry",
+        hypothesis: "If we lead with calling every lead in their language for business buyers, then next-step clicks will increase because leads go cold before a callback (N01).",
+        cta_plan: { lead: "sales", platform_label: "Build your agent", sales_label: "Talk to sales", placement: "Talk to sales beside the hero's button" },
         summary: "Speaks to the growth lead; leads with every lead called in their language.",
         sections: [
           { name: "Hero", copy: { headline: "Call every lead in their own language", subhead: "AI agents for Indian lending teams", cta: "See which leads are ready" }, notes: "N01, N05" },
@@ -50,6 +70,23 @@ vi.mock("@/lib/llm", () => ({
         hero_alternatives: [{ headline: "Stop losing leads after 7pm", subhead: "", score: 38, hypothesis: "Pain beats desire for this buyer" }],
         after_click: "The demo form should promise a call in the buyer's language.",
         open_flags: ["[NEEDS PROOF: latency figure]"],
+      };
+    } else if (u.startsWith("task: ab_variant") && u.includes("carry version B into this page")) {
+      // The full rework: every section, an added sales button, a pending claim,
+      // and one edit the claims check must reject (an invented figure).
+      const page = u.slice(u.indexOf("PAGE BLOCKS"));
+      const heads = [...page.matchAll(/^\[(b\d+)\] heading/gm)].map((m) => m[1]);
+      const paras = [...page.matchAll(/^\[(b\d+)\] paragraph/gm)].map((m) => m[1]);
+      const build = page.match(/^\[(b\d+)\] cta -> https:\/\/example\.com\/build/m)![1];
+      data = {
+        changes: [
+          { block_id: heads[0], op: "rewrite", after: "Call every lead while they still care, in their own language", rationale: "Hero: N01, N05" },
+          { block_id: paras[0], op: "rewrite", after: "Your agent calls every new enquiry quickly, in Hindi or English.", pending_after: "Your agent calls every new enquiry in under 60 seconds, in Hindi or English.", pending_claim: "calls within 60 seconds", rationale: "N01" },
+          { block_id: build, op: "cta", after: "Build your agent", rationale: "platform CTA" },
+          { block_id: build, op: "add_cta", destination: "sales", after: "Talk to sales", rationale: "decision-makers want a conversation first" },
+          { block_id: heads[1], op: "rewrite", after: "99.9% accuracy on every regional call", rationale: "proof" },
+        ],
+        summary: "Version B carried into every section.",
       };
     } else if (u.startsWith("task: ab_variant")) {
       const id = u.match(/^\[(b\d+)\] heading/m)![1];
@@ -145,7 +182,7 @@ describe("the workflow with the merged system prompt", () => {
     const { buildSystemPrompt } = await import("@/lib/workflow/prompt");
     const agent = calls.filter((c) => c.user.startsWith("task: "));
     expect(agent.map((c) => c.user.split("\n")[0])).toEqual(
-      expect.arrayContaining(["task: teardown (Pass A)", "task: teardown (Pass B)", "task: teardown (synthesis)", "task: rebuild", "task: ab_variant"])
+      expect.arrayContaining(["task: teardown (Pass A)", "task: teardown (Pass B)", "task: teardown (synthesis)", "task: rebuild (B, all industries)", "task: ab_variant"])
     );
     for (const c of agent) expect(c.system).toBe(buildSystemPrompt(null));
     // Only the rebuild gets more room and more thinking.
@@ -225,4 +262,166 @@ describe("the workflow with the merged system prompt", () => {
     // Once approved, the plan is locked.
     expect((await call({ monthly_visitors: 2000, planned_visitors: 2000, baseline_rate: 0.02 })).status).toBe(409);
   }, 60_000);
+});
+
+/** A new-style experiment: an industry for version C, and a page with both next steps. */
+async function newTwoVersionExperiment() {
+  const { extractBlocks, pageFromBlocks, textToBlocks } = await import("@/lib/workflow/blocks");
+  const { html, blocks } = extractBlocks(
+    pageFromBlocks(
+      textToBlocks(
+        "# Automate lead qualification\nOur AI agents call every lead in Indian languages.\n[Build an agent](https://example.com/build)\n## From interest to action\nThe agent asks about budget and timeline.\n## Talk to us\n[Contact us](https://example.com/contact-us)"
+      ),
+      { title: "LQ" }
+    )
+  );
+  const cta = blocks.find((b) => b.kind === "cta" && b.text === "Build an agent")!;
+  const { data: exp, error } = await db
+    .from("experiments")
+    .insert({
+      input_kind: "text",
+      title: "LQ two versions",
+      status: "assessing",
+      pending_step: "assess",
+      icp_id: "growth-real-estate",
+      intended_action: 'Click "Build an agent"',
+      primary_cta_id: cta.id,
+      teardown_request: { company_context: "Voice agents", voc: { choice: "connected", label: "x" }, industry: "growth-real-estate" },
+    })
+    .select("id")
+    .single();
+  expect(error).toBeNull();
+  await db.from("page_snapshots").insert({ experiment_id: exp.id, html, blocks, sha256: "t".repeat(64), source_note: "pasted" });
+  return exp.id as string;
+}
+
+describe("versions B and C, the full rework, and the two next steps", () => {
+  it("writes B (all industries) and C (one industry), carries B into every section, and stops for approval", async () => {
+    calls.length = 0;
+    const id = await newTwoVersionExperiment();
+    const exp = await runUntilIdle(id);
+    expect(exp.error).toBeNull();
+    expect(exp.status).toBe("awaiting_approval");
+    const t = exp.assessment;
+
+    // Two rebuilds, labelled; B's hypothesis is the one tested.
+    expect(t.rebuild).toMatchObject({ status: "ok", version: "B", cta_plan: { lead: "sales" } });
+    expect(t.rebuild_industry).toMatchObject({ status: "ok", version: "C", industry: { id: "growth-real-estate" } });
+    expect(t.hypothesis).toBe(t.rebuild.hypothesis);
+    const tasks = calls.map((c) => c.user.split("\n")[0]);
+    expect(tasks).toContain("task: rebuild (B, all industries)");
+    expect(tasks.some((x) => /^task: rebuild \(C, .*real estate/i.test(x))).toBe(true);
+    // The teardown and B are for the business buyer in any industry; C gets the industry.
+    const bCall = calls.find((c) => c.user.startsWith("task: rebuild (B"))!;
+    expect(bCall.user).toContain("Business buyer, any industry");
+    expect(bCall.user).toContain("platform (build an agent): https://example.com/build");
+    expect(bCall.user).toContain("sales (talk to sales): https://example.com/contact-us");
+    // C was scored for the simulated month (a projection).
+    expect(t.rebuild_industry.projection?.label).toBe("Projection, not evidence");
+
+    // A click on either next step is the conversion, fixed before approval.
+    expect(exp.decision_rule.conversion_targets).toEqual({ platform: "https://example.com/build", sales: "https://example.com/contact-us" });
+
+    // The variant: B carried into the page, with an added sales button and a pending claim (safe text live).
+    const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
+    const add = rev.changes.find((c: { op: string }) => c.op === "add_cta");
+    expect(add).toMatchObject({ destination: "sales", href: "https://example.com/contact-us", after: "Talk to sales" });
+    expect(add.added_id).toMatch(/^b\d+$/);
+    expect(rev.variant_html).toContain(`data-xp-id="${add.added_id}"`);
+    expect(rev.variant_html).toMatch(/href="https:\/\/example\.com\/contact-us"[^>]*>Talk to sales</);
+    const pend = rev.changes.find((c: { pending_after?: string }) => c.pending_after);
+    expect(pend.pending_claim).toBe("calls within 60 seconds");
+    expect(rev.variant_html).toContain(pend.after);
+    expect(rev.variant_html).not.toContain("under 60 seconds");
+    // The invented figure was dropped (B keeps the current text there); the rest survived.
+    expect(rev.projection.dropped_edits.map((d: { after: string }) => d.after)).toEqual(["99.9% accuracy on every regional call"]);
+    expect(rev.variant_html).not.toContain("99.9%");
+    expect(rev.changes).toHaveLength(4);
+    expect(rev.claim_check.rules.pass).toBe(true);
+    expect(rev.functional_check.passed).toBe(true);
+
+    // Every agent call shares one system prompt; the full-rework writer got version B.
+    const { buildSystemPrompt } = await import("@/lib/workflow/prompt");
+    for (const c of calls.filter((c) => c.user.startsWith("task: "))) expect(c.system).toBe(buildSystemPrompt(null));
+    expect(calls.find((c) => c.user.startsWith("task: ab_variant"))!.user).toContain("VERSION B (all industries)");
+  }, 90_000);
+
+  it("Confirm / Remove a pending claim re-renders and re-fingerprints B; the old approval no longer counts", async () => {
+    const id = await newTwoVersionExperiment();
+    const exp = await runUntilIdle(id);
+    const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
+    const index = rev.changes.findIndex((c: { pending_after?: string }) => c.pending_after);
+    const claims = await import("@/app/api/experiments/[id]/claims/route");
+    const claim = (use: string) => claims.POST(new Request("http://t/c", { method: "POST", body: JSON.stringify({ index, use }) }), { params: Promise.resolve({ id }) });
+
+    expect((await claim("pending")).status).toBe(200);
+    const { data: confirmed } = await db.from("variant_revisions").select("*").eq("id", rev.id).single();
+    expect(confirmed.variant_html).toContain("under 60 seconds");
+    expect(confirmed.changes[index]).toMatchObject({ use_pending: true });
+    expect(confirmed.content_hash).not.toBe(rev.content_hash);
+
+    const decision = await import("@/app/api/experiments/[id]/decision/route");
+    const approve = (content_hash: string) =>
+      decision.POST(new Request("http://t/d", { method: "POST", body: JSON.stringify({ action: "approve", content_hash }) }), { params: Promise.resolve({ id }) });
+    expect((await approve(rev.content_hash)).status).toBe(409);
+
+    expect((await claim("safe")).status).toBe(200);
+    const { data: removed } = await db.from("variant_revisions").select("*").eq("id", rev.id).single();
+    expect(removed.variant_html).not.toContain("under 60 seconds");
+    expect((await approve(removed.content_hash)).status).toBe(200);
+    // Locked once approved.
+    expect((await claim("pending")).status).toBe(409);
+  }, 90_000);
+
+  it("counts either next step, and reports click type, sections reached and where clicks happened", async () => {
+    const id = await newTwoVersionExperiment();
+    const exp = await runUntilIdle(id);
+    const { data: rev } = await db.from("variant_revisions").select("content_hash").eq("id", exp.current_revision_id).single();
+    const decision = await import("@/app/api/experiments/[id]/decision/route");
+    await decision.POST(new Request("http://t/d", { method: "POST", body: JSON.stringify({ action: "approve", content_hash: rev.content_hash }) }), { params: Promise.resolve({ id }) });
+
+    // The tracker gets both destinations.
+    const { renderArm } = await import("@/lib/workflow/sandbox");
+    const page = renderArm({ html: "<html><head></head><body><h1>x</h1></body></html>", experimentId: id, primaryCtaId: "b1", arm: "B", track: true, nonce: "n", targets: exp.decision_rule.conversion_targets });
+    expect(page).toContain('"platform":"https://example.com/build"');
+    expect(page).toContain('"sales":"https://example.com/contact-us"');
+    expect(page).toContain("IntersectionObserver");
+
+    // Real visitors, recorded the way the beacons record them.
+    const { recordEvent, recordEngagement, readBeacon } = await import("@/lib/workflow/sandbox");
+    expect(await readBeacon(new Request("http://t", { method: "POST", body: JSON.stringify({ kind: "sales", section: 2, label: "Talk to us" }) }))).toEqual({ kind: "sales", section: 2, label: "Talk to us" });
+    expect(await readBeacon(new Request("http://t", { method: "POST", body: "junk" }))).toEqual({ kind: "", section: -1, label: "" });
+    for (let i = 0; i < 6; i++) {
+      const arm = i % 2 ? "B" : "A";
+      const v = { experiment_id: id, visitor_id: `v${i}`, arm, source: "real" } as const;
+      await recordEvent(db, { ...v, type: "exposure" });
+      await recordEngagement(db, { ...v, kind: "section", section: 0, label: "Hero" });
+      if (i < 4) await recordEngagement(db, { ...v, kind: "section", section: 1, label: "From interest to action" });
+    }
+    await recordEvent(db, { experiment_id: id, visitor_id: "v1", arm: "B", type: "conversion", source: "real" });
+    await recordEngagement(db, { experiment_id: id, visitor_id: "v1", arm: "B", source: "real", kind: "click", section: 0, label: "Hero", cta_kind: "sales" });
+    await recordEngagement(db, { experiment_id: id, visitor_id: "v1", arm: "B", source: "real", kind: "click", section: 0, label: "Hero", cta_kind: "sales" }); // duplicate, ignored
+
+    // The labelled demos carry synthetic engagement too.
+    const sim = await import("@/app/api/experiments/[id]/simulate/route");
+    expect((await sim.POST(new Request("http://t/s", { method: "POST", body: JSON.stringify({ scenario: "clear" }) }), { params: Promise.resolve({ id }) })).status).toBe(200);
+
+    const { loadReport } = await import("@/lib/workflow/report");
+    const report = await loadReport(db, id);
+    const real = report.analyses.find((a) => a.source === "real")!;
+    expect(real.analysis.B.conversions).toBe(1);
+    expect(real.engagement!.clicks).toEqual({ A: { platform: 0, sales: 0 }, B: { platform: 0, sales: 1 } });
+    expect(real.engagement!.sections.map((s) => [s.section, s.A, s.B])).toEqual([
+      [0, 3, 3],
+      [1, 2, 2],
+    ]);
+    expect(real.engagement!.click_sections).toEqual([{ section: 0, label: { A: "", B: "Hero" }, A: 0, B: 1 }]);
+    const clear = report.analyses.find((a) => a.scenario === "clear")!;
+    expect(clear.label).toMatch(/^SIMULATED: clear win/);
+    expect(clear.analysis.verdict).toBe("ship_b");
+    const c = clear.engagement!.clicks;
+    expect(c.A.platform + c.A.sales).toBe(clear.analysis.A.conversions);
+    expect(c.B.platform + c.B.sales).toBe(clear.analysis.B.conversions);
+    expect(clear.engagement!.sections[0].A).toBe(clear.analysis.A.exposures); // everyone sees the first section
+  }, 90_000);
 });

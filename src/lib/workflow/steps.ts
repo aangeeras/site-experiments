@@ -8,11 +8,14 @@ import { icpForPrompt, type Icp } from "./assess";
 import { extractBlocks, type Block } from "./blocks";
 import { decideClaimsSupported } from "./claims";
 import { generateVariant } from "./generate";
-import { applyChanges, type AppliedChange } from "./variant";
+import { applyChanges, liveText, withAddedIds, type AppliedChange } from "./variant";
 import { functionalCheck } from "./functional";
 import { projectFromChecklist } from "./projection";
 import { rebuildSafely, runTeardown, rescoreChecks, type TeardownInput } from "./teardown/run";
 import { buildSystemPrompt } from "./prompt";
+import { ALL_INDUSTRIES, industryOf } from "./audience";
+import { destinationsOf } from "./destinations";
+import { rebuildToHtml } from "./rebuild-page";
 import { summarizeHtml } from "./teardown/pages";
 import { TeardownRequestSchema } from "./teardown/request";
 import { rollup } from "./teardown/rollup";
@@ -72,7 +75,11 @@ function teardownInput(exp: Exp, snap: { html: string; blocks: Block[]; source_n
     sourceNote: snap.source_note,
     blocks: snap.blocks,
     primaryCta: cta ? { id: cta.id, text: cta.text, href: cta.href } : null,
-    audience: icpForPrompt(icp),
+    // Experiments with an industry (versions B and C): the teardown and version B
+    // are for the business buyer in any industry; the chosen industry is version C's.
+    audience: icpForPrompt(industryOf(exp.teardown_request) ? ALL_INDUSTRIES : icp),
+    industry: industryOf(exp.teardown_request) ? icp : null,
+    destinations: destinationsOf(snap.blocks, exp.primary_cta_id),
     goal: exp.intended_action,
     request: TeardownRequestSchema.parse(exp.teardown_request ?? {}),
     landingForms: summarizeHtml(snap.html, url ?? "landing page", "landing", "landing page HTML"),
@@ -85,12 +92,14 @@ function teardownInput(exp: Exp, snap: { html: string; blocks: Block[]; source_n
  * e.g. after a failed rebuild, or for a teardown made before the rebuild
  * existed. Touches only assessment.rebuild.
  */
-export async function rebuildExperiment(db: SupabaseClient, id: string): Promise<Teardown["rebuild"]> {
+export async function rebuildExperiment(db: SupabaseClient, id: string, version: "B" | "C" = "B"): Promise<Teardown["rebuild"]> {
   const { exp, snap, icp } = await load(db, id);
   if (!icp || !exp.assessment) throw new Error("This experiment has no teardown yet");
-  const rebuild = await rebuildSafely(teardownInput(exp, snap, icp), exp.assessment);
+  const input = teardownInput(exp, snap, icp);
+  if (version === "C" && !input.industry) throw new Error("This experiment has no industry for version C");
+  const rebuild = await rebuildSafely(input, exp.assessment, version);
   const { data: fresh } = await db.from("experiments").select("assessment").eq("id", id).single();
-  const assessment = { ...((fresh?.assessment as Teardown | null) ?? exp.assessment), rebuild };
+  const assessment = { ...((fresh?.assessment as Teardown | null) ?? exp.assessment), [version === "B" ? "rebuild" : "rebuild_industry"]: rebuild };
   const { error } = await db.from("experiments").update({ assessment, updated_at: new Date().toISOString() }).eq("id", id);
   if (error) throw new Error(error.message);
   return rebuild;
@@ -115,14 +124,32 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
     }
     const input = teardownInput(exp, snap, icp);
     const teardown = await runTeardown(input);
-    // Phase 2. rebuildSafely never throws: a failed rebuild is saved as
-    // failed (and can be retried from the results) while the A/B test goes on.
-    teardown.rebuild = await rebuildSafely(input, teardown);
+    // Phase 2: version B (all industries) and, with an industry chosen, version
+    // C. rebuildSafely never throws: a failed rebuild is saved as failed (and can
+    // be retried from the results) while the A/B test goes on.
+    const [b, c] = await Promise.all([
+      rebuildSafely(input, teardown, "B"),
+      input.industry ? rebuildSafely(input, teardown, "C") : Promise.resolve(undefined),
+    ]);
+    teardown.rebuild = b;
+    if (c) teardown.rebuild_industry = c;
+    // The A/B test tests version B as a whole: its hypothesis is the one tested.
+    if (input.industry && b.status === "ok" && b.hypothesis.trim()) teardown.hypothesis = b.hypothesis;
     const cta = snap.blocks.find((b) => b.id === exp.primary_cta_id);
-    const decision_rule = makeDecisionRule({
-      metric: `Conversion rate: visitors who ${exp.intended_action.toLowerCase()} ÷ visitors exposed to the page`,
-      conversion_event: cta ? `click on [${cta.id}] "${cta.text}"` : exp.intended_action,
-    });
+    // With versions B and C, a click on either next step (build an agent, talk
+    // to sales) is the conversion, fixed here, before the variant and approval.
+    const dest = input.destinations ?? {};
+    const both = input.industry && (dest.platform || dest.sales);
+    const decision_rule = both
+      ? makeDecisionRule({
+          metric: "Conversion rate: visitors who take a next step (build an agent or talk to sales) ÷ visitors exposed to the page",
+          conversion_event: `click on any button or link to ${[dest.platform && `the platform (${dest.platform.href})`, dest.sales && `sales (${dest.sales.href})`].filter(Boolean).join(" or ")}`,
+          conversion_targets: { ...(dest.platform ? { platform: dest.platform.href } : {}), ...(dest.sales ? { sales: dest.sales.href } : {}) },
+        })
+      : makeDecisionRule({
+          metric: `Conversion rate: visitors who ${exp.intended_action.toLowerCase()} ÷ visitors exposed to the page`,
+          conversion_event: cta ? `click on [${cta.id}] "${cta.text}"` : exp.intended_action,
+        });
     await setNext(db, id, { assessment: teardown, decision_rule, status: "generating", pending_step: "generate" });
   },
 
@@ -160,7 +187,12 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
         feedback = `Automatic revision: the claims check rejected the previous variant. Remove or rephrase these without adding new claims:\n- ${items.join("\n- ")}`;
       }
     }
-    const { changes, summary, rejected } = await generateVariant({
+    // Experiments with versions B and C: the variant is the full rework, carried
+    // from version B (when its rebuild succeeded). Older ones keep the one-idea variant.
+    const versionB = industryOf(exp.teardown_request) && exp.assessment.rebuild?.status === "ok" ? exp.assessment.rebuild : null;
+    const generated = await generateVariant({
+      destinations: destinationsOf(snap.blocks, exp.primary_cta_id),
+      versionB,
       blocks: snap.blocks,
       icp,
       intendedAction: exp.intended_action,
@@ -171,6 +203,8 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
       previous,
       system: buildSystemPrompt(readVoc(exp.teardown_request)),
     });
+    const changes = withAddedIds(snap.html, generated.changes);
+    const { summary, rejected } = generated;
     const variantHtml = applyChanges(snap.html, changes);
     const hash = await contentHash({ baselineSha: snap.sha256, changes, decisionRule: exp.decision_rule });
     const { data: rev, error } = await db
@@ -195,14 +229,37 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
     if (!icp || !exp.assessment || !exp.current_revision_id) throw new Error("Nothing to verify");
     const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
     if (!rev) throw new Error("revision missing");
-    const changes = rev.changes as AppliedChange[];
+    let changes = rev.changes as AppliedChange[];
 
     // D1: claims preserved? (rules → LLM → Jev)
     const baselineText = snap.blocks.map((b) => b.text).join("\n");
-    const d1 = await decideClaimsSupported(
-      baselineText,
-      changes.filter((c) => c.op !== "move_before").map((c) => ({ block_id: c.block_id, before: c.before, after: c.after ?? "" }))
-    );
+    const checkClaims = (cs: AppliedChange[]) =>
+      decideClaimsSupported(
+        baselineText,
+        cs.filter((c) => c.op !== "move_before").map((c) => ({ block_id: c.block_id, before: c.before, after: liveText(c) }))
+      );
+    let d1 = await checkClaims(changes);
+    // A full rework has many edits: when the claims check rejects some, drop
+    // just those (B keeps the current text there) and check again, instead of
+    // rewriting the whole version. If every edit is rejected, the automatic
+    // rewrite below still runs.
+    const offending = new Set([
+      ...d1.rules.hits.filter((h) => h.kind !== "name").map((h) => h.block_id),
+      ...(d1.llm.unsupported ?? []).map((u) => u.block_id),
+    ]);
+    let dropped: Array<{ block_id: string; op: string; after: string; reason: string }> = [];
+    if (d1.final === "no" && offending.size && changes.some((c) => !offending.has(c.block_id))) {
+      dropped = changes
+        .filter((c) => offending.has(c.block_id))
+        .map((c) => ({ block_id: c.block_id, op: c.op, after: liveText(c), reason: "rejected by the claims check" }));
+      changes = withAddedIds(snap.html, changes.filter((c) => !offending.has(c.block_id)));
+      const variant_html = applyChanges(snap.html, changes);
+      const content_hash = await contentHash({ baselineSha: snap.sha256, changes, decisionRule: exp.decision_rule });
+      const { error: dropErr } = await db.from("variant_revisions").update({ changes, variant_html, content_hash }).eq("id", rev.id);
+      if (dropErr) throw new Error(dropErr.message);
+      rev.variant_html = variant_html;
+      d1 = await checkClaims(changes);
+    }
     await db.from("decision_audits").insert({
       experiment_id: id,
       revision_id: rev.id,
@@ -225,18 +282,39 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
     // Projected improvement: re-score the copy checks (requirements 1-6) on
     // the variant with the same master prompt; Form Design rows carry over.
     const variantBlocks = extractBlocks(rev.variant_html).blocks;
-    const variantChecks = await rescoreChecks(
-      { ...teardownInput(exp, { ...snap, blocks: variantBlocks, html: rev.variant_html }, icp), landingForms: null },
-      exp.assessment.checks
-    );
-    const projection = projectFromChecklist(exp.assessment.rollup, rollup(variantChecks), exp.decision_rule?.baseline_rate ?? 0.05);
+    const rateA = exp.decision_rule?.baseline_rate ?? 0.05;
+    // Version C (a proposal, not in the test) is scored the same way, so the
+    // simulated month can show A, B and C side by side. Never blocks the test.
+    const rc = exp.assessment.rebuild_industry;
+    const scoreC = async () => {
+      if (!industryOf(exp.teardown_request) || rc?.status !== "ok" || rc.projection) return null;
+      try {
+        const page = extractBlocks(rebuildToHtml(rc, "Version C", ""));
+        const cChecks = await rescoreChecks({ ...teardownInput(exp, { ...snap, blocks: page.blocks, html: page.html }, icp), landingForms: null }, exp.assessment!.checks);
+        return projectFromChecklist(exp.assessment!.rollup, rollup(cChecks), rateA);
+      } catch {
+        return null;
+      }
+    };
+    const [variantChecks, cProjection] = await Promise.all([
+      rescoreChecks({ ...teardownInput(exp, { ...snap, blocks: variantBlocks, html: rev.variant_html }, icp), landingForms: null }, exp.assessment.checks),
+      scoreC(),
+    ]);
+    const projection = projectFromChecklist(exp.assessment.rollup, rollup(variantChecks), rateA);
+    if (cProjection && rc?.status === "ok") {
+      const { data: fresh } = await db.from("experiments").select("assessment").eq("id", id).single();
+      const a = (fresh?.assessment as Teardown | null) ?? exp.assessment;
+      if (a.rebuild_industry?.status === "ok") {
+        await db.from("experiments").update({ assessment: { ...a, rebuild_industry: { ...a.rebuild_industry, projection: cProjection } } }).eq("id", id);
+      }
+    }
 
     const { error } = await db
       .from("variant_revisions")
       .update({
         claim_check: d1,
         functional_check: fc,
-        projection: { ...(rev.projection ?? {}), ...projection, variant_checks: variantChecks },
+        projection: { ...(rev.projection ?? {}), ...projection, variant_checks: variantChecks, ...(dropped.length ? { dropped_edits: dropped } : {}) },
       })
       .eq("id", rev.id);
     if (error) throw new Error(error.message);

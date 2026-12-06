@@ -11,6 +11,9 @@ import { sheetsToText, xlsxToSheets } from "@/lib/xlsx-text";
 const Body = z
   .object({
     icp_id: z.string().min(1),
+    // The industry for version C (an ICP id). With it, the teardown and version
+    // B are written for the business buyer in any industry.
+    industry: z.string().min(1).optional(),
     intended_action: z.string().min(3).max(200),
     // Either an existing CTA block on the page…
     primary_cta_id: z.string().min(1).optional(),
@@ -73,6 +76,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (vocIn.choice === "upload" && vocText.trim().length < 20) {
     return NextResponse.json({ error: "The voice-of-customer analysis you gave is empty" }, { status: 400 });
   }
+  if (parsed.data.industry && parsed.data.industry !== icp_id) {
+    return NextResponse.json({ error: "industry must match icp_id" }, { status: 400 });
+  }
   const voc = vocChoiceRecord({ choice: vocIn.choice, text: vocText, label: vocIn.file_name ? `Uploaded: ${vocIn.file_name}` : vocIn.choice === "upload" ? "Pasted for this run" : undefined });
   const { data: icp } = await db.from("icps").select("id").eq("id", icp_id).eq("active", true).maybeSingle();
   if (!icp) return NextResponse.json({ error: "Unknown ICP" }, { status: 400 });
@@ -106,7 +112,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       intended_action,
       primary_cta_id,
       detected,
-      teardown_request: { ...teardown_request, voc },
+      teardown_request: { ...teardown_request, voc, ...(parsed.data.industry ? { industry: parsed.data.industry } : {}) },
       status: "assessing",
       pending_step: "assess",
       lease_until: null,

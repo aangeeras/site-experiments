@@ -283,3 +283,73 @@ export function TestRunPanel({
     </div>
   );
 }
+
+type Proj = { relative_lift: { low: number; mid: number; high: number } } | null | undefined;
+
+/**
+ * A month of the plan's visitors on each version, each version getting all of
+ * them (no split): expected next-step clicks and a 95% range, from the
+ * assumed baseline (A) and the checklist projections (B, C). A projection,
+ * not evidence.
+ */
+export function SimulatedMonth({ rule, projB, projC, industry }: { rule: DecisionRule; projB: Proj; projC: Proj; industry: string | null }) {
+  const visitors = rule.plan?.monthly_visitors || rule.n_min_per_arm * 2;
+  const p = rule.baseline_rate;
+  const row = (name: string, lift: { low: number; mid: number; high: number } | null, note: string) => {
+    const lo = p * (1 + (lift?.low ?? 0));
+    const mid = p * (1 + (lift?.mid ?? 0));
+    const hi = p * (1 + (lift?.high ?? 0));
+    const noise = (r: number) => 1.96 * Math.sqrt(visitors * r * (1 - r));
+    return {
+      name,
+      note,
+      rate: mid,
+      clicks: Math.round(visitors * mid),
+      low: Math.max(0, Math.round(visitors * lo - noise(lo))),
+      high: Math.round(visitors * hi + noise(hi)),
+    };
+  };
+  const rows = [
+    row("A · current page", null, `assumed: ${pct(p, 1)} take a next step today`),
+    ...(projB ? [row("B · all industries (tested)", projB.relative_lift, `projected ${projB.relative_lift.mid >= 0 ? "+" : ""}${pct(projB.relative_lift.mid)} vs A`)] : []),
+    ...(projC ? [row(`C · ${industry ?? "one industry"} (proposal)`, projC.relative_lift, `projected ${projC.relative_lift.mid >= 0 ? "+" : ""}${pct(projC.relative_lift.mid)} vs A`)] : []),
+  ];
+  return (
+    <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-4 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-lg">A simulated month</h3>
+        <span className="rounded border border-amber-500/60 px-1.5 py-0.5 text-[10px] font-medium uppercase text-amber-700">simulated · projection, not evidence</span>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Each version gets the page&apos;s usual {num(visitors)} visitors on its own (no split). Click rates for B and C come from re-scoring their copy with the same checklist as the teardown,
+        turned into a rate by an assumed lift per checklist point. The real answer comes only from the A/B test.
+      </p>
+      <table className="w-full">
+        <thead className="text-left text-xs text-muted-foreground">
+          <tr>
+            <th className="py-1 pr-3 font-medium">Version</th>
+            <th className="py-1 pr-3 font-medium">Visitors</th>
+            <th className="py-1 pr-3 font-medium">Expected next-step clicks</th>
+            <th className="py-1 pr-3 font-medium">95% range</th>
+            <th className="py-1 font-medium">Basis</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.name} className="border-t border-border">
+              <td className="py-1.5 pr-3">{r.name}</td>
+              <td className="py-1.5 pr-3 tabular-nums">{num(visitors)}</td>
+              <td className="py-1.5 pr-3 tabular-nums">
+                {num(r.clicks)} <span className="text-xs text-muted-foreground">({pct(r.rate, 1)})</span>
+              </td>
+              <td className="py-1.5 pr-3 tabular-nums">
+                {num(r.low)}–{num(r.high)}
+              </td>
+              <td className="py-1.5 text-xs text-muted-foreground">{r.note}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

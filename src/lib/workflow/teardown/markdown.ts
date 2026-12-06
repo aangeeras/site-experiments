@@ -87,30 +87,44 @@ export function teardownMarkdown(t: Teardown, title?: string): string {
   }
   L.push("", `Hypothesis for the A/B test: ${t.hypothesis}`, "");
 
-  const r = t.rebuild;
-  if (r?.status === "ok") {
-    L.push("## 10. Rebuilt page", "", r.summary, "");
-    L.push(`**Hero (UVP ${r.hero.score}/50):** ${r.hero.headline}`);
-    if (r.hero.subhead) L.push(`${r.hero.subhead}`);
-    L.push("");
-    if (r.hero_alternatives.length) {
-      L.push("Alternatives to test:");
-      for (const h of r.hero_alternatives) L.push(`- **${h.headline}**${h.subhead ? ` / ${h.subhead}` : ""} (${h.score}/50): ${h.hypothesis}`);
+  const rebuilds: Array<[string, Teardown["rebuild"]]> = [
+    [t.rebuild_industry ? "10. Rebuilt page: version B, all industries (tested)" : "10. Rebuilt page", t.rebuild],
+    ...(t.rebuild_industry
+      ? ([[`11. Rebuilt page: version C, ${t.rebuild_industry.industry?.name ?? "one industry"} (proposal, not tested)`, t.rebuild_industry]] as Array<[string, Teardown["rebuild"]]>)
+      : []),
+  ];
+  for (const [title, r] of rebuilds) {
+    if (r?.status === "ok") {
+      L.push(`## ${title}`, "", r.summary, "");
+      if (r.audience) L.push(`**For:** ${r.audience}`);
+      if (r.hypothesis) L.push(`**Hypothesis:** ${r.hypothesis}`);
+      if (r.cta_plan)
+        L.push(
+          `**Buttons:** lead with ${r.cta_plan.lead === "sales" ? "Talk to sales" : "Build an agent"}; platform "${r.cta_plan.platform_label}"; sales "${r.cta_plan.sales_label}". ${r.cta_plan.placement}`
+        );
+      if (r.audience || r.hypothesis || r.cta_plan) L.push("");
+      L.push(`**Hero (UVP ${r.hero.score}/50):** ${r.hero.headline}`);
+      if (r.hero.subhead) L.push(`${r.hero.subhead}`);
       L.push("");
+      if (r.hero_alternatives.length) {
+        L.push("Alternatives to test:");
+        for (const h of r.hero_alternatives) L.push(`- **${h.headline}**${h.subhead ? ` / ${h.subhead}` : ""} (${h.score}/50): ${h.hypothesis}`);
+        L.push("");
+      }
+      for (const sec of r.sections) {
+        L.push(`### ${sec.name}`, "", sec.copy, "");
+        if (sec.notes) L.push(`_Why: ${sec.notes}_`, "");
+      }
+      if (r.after_click) L.push(`**After the click:** ${r.after_click}`, "");
+      if (r.open_flags.length || r.auto_flags.length) {
+        L.push("### Subject to approval (claims to confirm or remove before launch)", "");
+        for (const f of r.open_flags) L.push(`- Needs proof: ${f}`);
+        for (const f of r.auto_flags) L.push(`- Not on the current page: ${f}`);
+        L.push("");
+      }
+    } else if (r?.status === "failed") {
+      L.push(`## ${title}`, "", `The rebuild did not complete (${r.error}). Retry it from the experiment page.`, "");
     }
-    for (const sec of r.sections) {
-      L.push(`### ${sec.name}`, "", sec.copy, "");
-      if (sec.notes) L.push(`_Why: ${sec.notes}_`, "");
-    }
-    if (r.after_click) L.push(`**After the click:** ${r.after_click}`, "");
-    const flags = [...r.open_flags, ...r.auto_flags];
-    if (flags.length) {
-      L.push("### Open flags", "");
-      for (const f of flags) L.push(`- ${f}`);
-      L.push("");
-    }
-  } else if (r?.status === "failed") {
-    L.push("## 10. Rebuilt page", "", `The rebuild did not complete (${r.error}). Retry it from the experiment page.`, "");
   }
   L.push("", `_Generated with ${t.models.join(", ")}. Totals computed in code from the scored checks; N/A rows excluded._`);
   return L.join("\n");

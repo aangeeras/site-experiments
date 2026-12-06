@@ -29,7 +29,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     return NextResponse.json({ error: "The test plan can only change while the new version is waiting for approval" }, { status: 409 });
   }
   const old = exp.decision_rule as DecisionRule;
-  const decision_rule = makeDecisionRule({ metric: old.metric, conversion_event: old.conversion_event, plan: parsed.data });
+  const decision_rule = makeDecisionRule({ metric: old.metric, conversion_event: old.conversion_event, plan: parsed.data, conversion_targets: old.conversion_targets });
 
   const { data: snap } = await db.from("page_snapshots").select("sha256").eq("experiment_id", id).single();
   const { data: rev } = await db.from("variant_revisions").select("id, changes").eq("id", exp.current_revision_id).single();

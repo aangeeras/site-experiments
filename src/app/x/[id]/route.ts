@@ -14,7 +14,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
   const db = createServiceSupabase();
   const { data: exp } = await db
     .from("experiments")
-    .select("id, status, primary_cta_id, current_revision_id, rollout_arm")
+    .select("id, status, primary_cta_id, current_revision_id, rollout_arm, decision_rule")
     .eq("id", id)
     .maybeSingle();
   if (!exp) return new NextResponse("Not found", { status: 404 });
@@ -60,7 +60,15 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
 
   const html = arm === "B" ? await variantHtml() : snap.html;
   const res = new NextResponse(
-    renderArm({ html, experimentId: id, primaryCtaId: exp.primary_cta_id, arm, track: true, nonce }),
+    renderArm({
+      html,
+      experimentId: id,
+      primaryCtaId: exp.primary_cta_id,
+      arm,
+      track: true,
+      nonce,
+      targets: (exp.decision_rule as { conversion_targets?: { platform?: string; sales?: string } } | null)?.conversion_targets,
+    }),
     { headers }
   );
   if (isNew) {

@@ -20,6 +20,8 @@ export function renderArm(opts: {
   nonce?: string;
   /** Reviewer previews only: outline these blocks and give them anchors #xp-chg-1, #xp-chg-2… */
   highlight?: string[];
+  /** The next steps that count as a conversion (destination hrefs); without them only the primary CTA counts. */
+  targets?: { platform?: string; sales?: string };
 }): string {
   const $ = cheerio.load(opts.html);
   $("head").append(
@@ -51,16 +53,31 @@ export function renderArm(opts: {
       `<div style="position:fixed;bottom:12px;right:12px;z-index:2147483647;font:12px ui-monospace,monospace;background:#111;color:#fff;padding:6px 10px;border-radius:6px;opacity:.85">${opts.label}</div>`
     );
   }
-  if (opts.track && opts.primaryCtaId) {
-    const cfg = JSON.stringify({ id: opts.experimentId, cta: opts.primaryCtaId });
+  if (opts.track && (opts.primaryCtaId || opts.targets)) {
+    const cfg = JSON.stringify({ id: opts.experimentId, cta: opts.primaryCtaId, targets: opts.targets ?? null });
+    // Conversion: a click on the primary CTA, or (with targets) on any button or
+    // link to either destination, reported with its kind and section. Sections
+    // are the page's main headings (h1/h2), numbered top to bottom; each one a
+    // visitor scrolls to is reported once.
     $("body").append(`<script${opts.nonce ? ` nonce="${opts.nonce}"` : ""}>(function(){var c=${cfg};
-document.addEventListener("click",function(e){var el=e.target&&e.target.closest&&e.target.closest('[data-xp-id="'+c.cta+'"]');if(!el)return;
-var url="/api/x/"+c.id+"/convert";var ok=false;try{ok=navigator.sendBeacon(url,"1")}catch(_){}
-if(!ok){fetch(url,{method:"POST",keepalive:true,credentials:"include"})}
-var href=el.getAttribute("href");if(!href||href==="#convert"||href.charAt(0)==="#"){e.preventDefault();
-var t=document.createElement("div");t.textContent="Conversion recorded (sandbox)";t.setAttribute("data-xp-toast","1");
-t.style.cssText="position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#16a34a;color:#fff;padding:8px 14px;border-radius:6px;font:14px system-ui;z-index:2147483647";
-document.body.appendChild(t);}},true);})();</script>`);
+function norm(h){try{var u=new URL(h,location.href);return u.pathname.replace(/\\/+$/,"")+u.search}catch(_){return h}}
+var T={};if(c.targets){for(var k in c.targets){if(c.targets[k])T[norm(c.targets[k])]=k}}
+var H=[].slice.call(document.querySelectorAll("h1,h2"));
+function sectionOf(el){var i=-1;for(var j=0;j<H.length;j++){if(H[j]===el||H[j].compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING)i=j;else break}return i}
+function label(i){return i<0?"top of page":(H[i].textContent||"").replace(/\\s+/g," ").trim().slice(0,80)}
+function send(path,body){var url="/api/x/"+c.id+"/"+path;var data=JSON.stringify(body);var ok=false;try{ok=navigator.sendBeacon(url,data)}catch(_){}
+if(!ok){fetch(url,{method:"POST",keepalive:true,credentials:"include",body:data})}}
+document.addEventListener("click",function(e){var t=e.target;if(!t||!t.closest)return;var el=t.closest("a[href],[data-xp-id]");if(!el)return;
+var kind=null;var href=el.getAttribute("href");
+if(href&&T[norm(href)])kind=T[norm(href)];else if(c.cta&&el.getAttribute("data-xp-id")===c.cta)kind=c.targets?"platform":"";
+if(kind===null)return;var s=sectionOf(el);
+send("convert",{kind:kind,section:s,label:label(s)});
+if(!href||href==="#convert"||href.charAt(0)==="#"){e.preventDefault();
+var n=document.createElement("div");n.textContent="Conversion recorded (sandbox)";n.setAttribute("data-xp-toast","1");
+n.style.cssText="position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#16a34a;color:#fff;padding:8px 14px;border-radius:6px;font:14px system-ui;z-index:2147483647";
+document.body.appendChild(n);}},true);
+if(c.targets&&"IntersectionObserver" in window){var seen={};var io=new IntersectionObserver(function(es){es.forEach(function(en){if(!en.isIntersecting)return;var i=H.indexOf(en.target);if(i<0||seen[i])return;seen[i]=1;io.unobserve(en.target);send("engage",{section:i,label:label(i)})})},{threshold:0.5});H.forEach(function(h){io.observe(h)})}
+})();</script>`);
   }
   return $.html();
 }
@@ -99,6 +116,27 @@ export async function ensureAssignment(
   return data.arm as Arm;
 }
 
+/** Records a section reached or a next-step click (secondary metrics); duplicates are ignored. */
+export async function recordEngagement(
+  db: SupabaseClient,
+  ev: {
+    experiment_id: string;
+    visitor_id: string;
+    arm: Arm;
+    source: EventSource;
+    scenario?: string | null;
+    kind: "section" | "click";
+    section: number;
+    label: string;
+    cta_kind?: "" | "platform" | "sales";
+  }
+): Promise<void> {
+  const { error } = await db
+    .from("engagement")
+    .upsert({ ...ev, cta_kind: ev.cta_kind ?? "" }, { onConflict: "experiment_id,visitor_id,kind,section,cta_kind", ignoreDuplicates: true });
+  if (error) throw new Error(`engagement failed: ${error.message}`);
+}
+
 /** Records one exposure/conversion per visitor (duplicates are ignored). */
 export async function recordEvent(
   db: SupabaseClient,
@@ -108,4 +146,12 @@ export async function recordEvent(
     .from("events")
     .upsert(ev, { onConflict: "experiment_id,visitor_id,type", ignoreDuplicates: true });
   if (error) throw new Error(`event failed: ${error.message}`);
+}
+
+/** What the tracker sends with a click or a section view: the button's kind (clicks) and the section. */
+export async function readBeacon(req: Request): Promise<{ kind: "" | "platform" | "sales"; section: number; label: string }> {
+  const b = (await req.text().then((t) => JSON.parse(t)).catch(() => ({}))) as Record<string, unknown>;
+  const kind = b.kind === "platform" || b.kind === "sales" ? b.kind : "";
+  const section = Number.isInteger(b.section) && (b.section as number) >= -1 && (b.section as number) < 500 ? (b.section as number) : -1;
+  return { kind, section, label: String(b.label ?? "").slice(0, 120) };
 }

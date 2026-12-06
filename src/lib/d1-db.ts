@@ -52,9 +52,9 @@ export const ensureSchemaForTests = (db: D1) => ensureSchema(db);
 let schemaReady: Promise<void> | null = null;
 async function ensureSchema(db: D1): Promise<void> {
   const { results } = await db
-    .prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('icps','experiments','decision_audits')")
+    .prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('icps','experiments','decision_audits','engagement')")
     .all<{ n: number }>();
-  if (results[0]?.n === 3) return;
+  if (results[0]?.n === 4) return; // an older database gets the new tables (all statements are idempotent)
   const { D1_SCHEMA } = await import("./d1-schema");
   await db.batch(D1_SCHEMA.map((s) => db.prepare(s)));
 }
