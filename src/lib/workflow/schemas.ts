@@ -113,6 +113,7 @@ const OP_ALIASES: Record<string, string> = {
   cta: "cta", cta_label: "cta", relabel: "cta", rename: "cta",
   move_before: "move_before", move: "move_before", reorder: "move_before", move_above: "move_before",
   add_cta: "add_cta", add_button: "add_cta", new_cta: "add_cta", insert_cta: "add_cta", add: "add_cta",
+  visual_note: "visual_note", image: "visual_note", visual: "visual_note", image_note: "visual_note", placeholder: "visual_note",
 };
 const DEST = (v: unknown): "platform" | "sales" | undefined => {
   const s = String(v ?? "").toLowerCase();
@@ -138,7 +139,7 @@ export const ChangeSchema = z.preprocess(
   },
   z.object({
     block_id: z.string().min(1),
-    op: z.enum(["rewrite", "move_before", "cta", "add_cta"]),
+    op: z.enum(["rewrite", "move_before", "cta", "add_cta", "visual_note"]), // visual_note: a sample box for a new image, reviewers only
     after: z.string().optional(), // new text (rewrite / cta / add_cta); always the safe, supported version
     target_block_id: z.string().optional(), // for move_before
     rationale: z.string(),

@@ -222,5 +222,7 @@ export type Rebuild =
       created_at: string;
       /** Version C only: its copy scored with the same checklist as B (a projection, not evidence). */
       projection?: import("../projection").Projection;
+      /** Version C only: its copy carried into the live page (edits applied on demand for the preview), or why that failed. */
+      page?: { changes: import("../variant").AppliedChange[]; created_at: string } | { error: string; created_at: string };
     })
   | { status: "failed"; error: string; created_at: string; version?: "B" | "C"; industry?: { id: string; name: string } };

@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/auth";
 import { createServiceSupabase } from "@/lib/supabase/service";
 import { renderArm, sandboxCsp } from "@/lib/workflow/sandbox";
 import { rebuildToHtml } from "@/lib/workflow/rebuild-page";
+import { applyChanges } from "@/lib/workflow/variant";
 import type { Teardown } from "@/lib/workflow/teardown/schemas";
 
 /** Reviewer preview of either arm. Signed-in only, never tracked, labelled. */
@@ -12,13 +13,28 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   const { id } = await ctx.params;
   const url = new URL(req.url);
   const armParam = url.searchParams.get("arm");
-  // Version C is a proposal, not built on the live page: a clean page from its copy.
+  // Version C is a proposal, previewed but never tested: its copy carried into
+  // the live page (like B), or, for older experiments, a plain page of its copy.
   if (armParam === "C") {
-    const { data: e } = await createServiceSupabase().from("experiments").select("title, assessment").eq("id", id).maybeSingle();
+    const db0 = createServiceSupabase();
+    const { data: e } = await db0.from("experiments").select("assessment").eq("id", id).maybeSingle();
     const rc = (e?.assessment as Teardown | null)?.rebuild_industry;
     if (rc?.status !== "ok") return NextResponse.json({ error: "No version C for this experiment" }, { status: 404 });
-    const html = rebuildToHtml(rc, `Version C: ${rc.industry?.name ?? "one industry"}`, `PROPOSAL · version C · ${rc.industry?.name ?? "one industry"} · not in the live test · copy only, not designed`);
-    return new NextResponse(html, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": sandboxCsp(null), "x-robots-tag": "noindex" } });
+    const name = rc.industry?.name ?? "one industry";
+    const headers = { "content-type": "text/html; charset=utf-8", "content-security-policy": sandboxCsp(null), "x-robots-tag": "noindex" };
+    if (rc.page && "changes" in rc.page) {
+      const { data: s0 } = await db0.from("page_snapshots").select("html").eq("experiment_id", id).maybeSingle();
+      if (s0) {
+        const cHtml = applyChanges(s0.html as string, rc.page.changes);
+        const cHl = rc.page.changes.map((c) => (c.added_id ?? c.block_id)).filter((b) => /^b\d+$/.test(b));
+        return new NextResponse(
+          renderArm({ html: cHtml, experimentId: id, primaryCtaId: null, arm: "C", track: false, label: `PREVIEW · version C · ${name} · proposal, not tested`, highlight: cHl }),
+          { headers }
+        );
+      }
+    }
+    const html = rebuildToHtml(rc, `Version C: ${name}`, `PROPOSAL · version C · ${name} · not in the live test · copy only, not designed`);
+    return new NextResponse(html, { headers });
   }
   const arm = armParam === "B" ? "B" : "A";
   const revisionId = url.searchParams.get("rev");

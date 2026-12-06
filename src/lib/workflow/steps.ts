@@ -98,11 +98,44 @@ export async function rebuildExperiment(db: SupabaseClient, id: string, version:
   const input = teardownInput(exp, snap, icp);
   if (version === "C" && !input.industry) throw new Error("This experiment has no industry for version C");
   const rebuild = await rebuildSafely(input, exp.assessment, version);
+  // A new version C gets its page rebuilt too (the old one would be stale).
+  if (version === "C" && rebuild.status === "ok") rebuild.page = await versionCPage(exp, snap, icp, rebuild);
   const { data: fresh } = await db.from("experiments").select("assessment").eq("id", id).single();
   const assessment = { ...((fresh?.assessment as Teardown | null) ?? exp.assessment), [version === "B" ? "rebuild" : "rebuild_industry"]: rebuild };
   const { error } = await db.from("experiments").update({ assessment, updated_at: new Date().toISOString() }).eq("id", id);
   if (error) throw new Error(error.message);
   return rebuild;
+}
+
+type RebuildOk = Extract<NonNullable<Teardown["rebuild"]>, { status: "ok" }>;
+
+/** Version C carried into the live page (a preview, never tested). Never throws. */
+async function versionCPage(exp: Exp, snap: { html: string; blocks: Block[] }, icp: Icp, rc: RebuildOk): Promise<NonNullable<RebuildOk["page"]>> {
+  try {
+    const { changes } = await generateVariant({
+      blocks: snap.blocks,
+      icp,
+      intendedAction: exp.intended_action,
+      primaryCtaId: exp.primary_cta_id,
+      hypothesis: rc.hypothesis,
+      fix: { problem: "", fix: "" },
+      system: buildSystemPrompt(readVoc(exp.teardown_request)),
+      destinations: destinationsOf(snap.blocks, exp.primary_cta_id),
+      versionB: rc,
+      label: "C",
+    });
+    return { changes: withAddedIds(snap.html, changes), created_at: new Date().toISOString() };
+  } catch (e) {
+    return { error: (e instanceof Error ? e.message : String(e)).slice(0, 300), created_at: new Date().toISOString() };
+  }
+}
+
+/** Saves version C's page onto the experiment's current teardown (read fresh, so nothing else is overwritten). */
+async function saveCPage(db: SupabaseClient, id: string, page: NonNullable<RebuildOk["page"]>) {
+  const { data: fresh } = await db.from("experiments").select("assessment").eq("id", id).single();
+  const a = fresh?.assessment as Teardown | null;
+  if (a?.rebuild_industry?.status !== "ok") return;
+  await db.from("experiments").update({ assessment: { ...a, rebuild_industry: { ...a.rebuild_industry, page } } }).eq("id", id);
 }
 
 const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>> = {
@@ -190,7 +223,10 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
     // Experiments with versions B and C: the variant is the full rework, carried
     // from version B (when its rebuild succeeded). Older ones keep the one-idea variant.
     const versionB = industryOf(exp.teardown_request) && exp.assessment.rebuild?.status === "ok" ? exp.assessment.rebuild : null;
-    const generated = await generateVariant({
+    // Version C's page is built alongside (once), and never holds up B.
+    const rc = exp.assessment.rebuild_industry;
+    const cPageP = versionB && rc?.status === "ok" && !rc.page ? versionCPage(exp, snap, icp, rc) : Promise.resolve(null);
+    const generatedP = generateVariant({
       destinations: destinationsOf(snap.blocks, exp.primary_cta_id),
       versionB,
       blocks: snap.blocks,
@@ -203,6 +239,8 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
       previous,
       system: buildSystemPrompt(readVoc(exp.teardown_request)),
     });
+    const [generated, cPage] = await Promise.all([generatedP, cPageP]);
+    if (cPage) await saveCPage(db, id, cPage);
     const changes = withAddedIds(snap.html, generated.changes);
     const { summary, rejected } = generated;
     const variantHtml = applyChanges(snap.html, changes);
@@ -236,19 +274,24 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
     const checkClaims = (cs: AppliedChange[]) =>
       decideClaimsSupported(
         baselineText,
-        cs.filter((c) => c.op !== "move_before").map((c) => ({ block_id: c.block_id, before: c.before, after: liveText(c) }))
+        cs.filter((c) => c.op !== "move_before" && c.op !== "visual_note").map((c) => ({ block_id: c.block_id, before: c.before, after: liveText(c) }))
       );
     let d1 = await checkClaims(changes);
     // A full rework has many edits: when the claims check rejects some, drop
     // just those (B keeps the current text there) and check again, instead of
     // rewriting the whole version. If every edit is rejected, the automatic
     // rewrite below still runs.
+    // Full rework (versions B and C): the writer already repaired claims edit by
+    // edit, so only what the hard rules still reject is dropped, and the whole
+    // version is never rewritten (that put the current page back). The model
+    // judge's view stays on the review for the person approving.
+    const rework = !!industryOf(exp.teardown_request) && exp.assessment.rebuild?.status === "ok";
     const offending = new Set([
       ...d1.rules.hits.filter((h) => h.kind !== "name").map((h) => h.block_id),
-      ...(d1.llm.unsupported ?? []).map((u) => u.block_id),
+      ...(rework ? [] : (d1.llm.unsupported ?? []).map((u) => u.block_id)),
     ]);
     let dropped: Array<{ block_id: string; op: string; after: string; reason: string }> = [];
-    if (d1.final === "no" && offending.size && changes.some((c) => !offending.has(c.block_id))) {
+    if (d1.final === "no" && offending.size && (rework || changes.some((c) => !offending.has(c.block_id)))) {
       dropped = changes
         .filter((c) => offending.has(c.block_id))
         .map((c) => ({ block_id: c.block_id, op: c.op, after: liveText(c), reason: "rejected by the claims check" }));
@@ -327,7 +370,7 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
       .select("id, feedback")
       .eq("experiment_id", id);
     const autoCount = (autos ?? []).filter((r) => String(r.feedback ?? "").startsWith("Automatic revision")).length;
-    if (d1.final === "no" && autoCount < MAX_AUTO_REVISIONS) {
+    if (d1.final === "no" && !rework && autoCount < MAX_AUTO_REVISIONS) {
       await setNext(db, id, { status: "generating", pending_step: "generate" });
       return;
     }

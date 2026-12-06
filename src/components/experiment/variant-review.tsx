@@ -75,6 +75,7 @@ function Panel({ src, arm, device, title }: { src: string; arm: Arm; device: "de
 
 function opLabel(c: Any): string {
   if (c.op === "add_cta") return `Added button → ${c.destination === "sales" ? "talk to sales" : "the platform"}`;
+  if (c.op === "visual_note") return "Sample image (reviewers only; visitors never see it)";
   return c.op === "cta" ? "Button label" : c.op === "move_before" ? "Moved section" : "Text rewrite";
 }
 
@@ -126,7 +127,7 @@ export function VariantReview({
   const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
   const [anchor, setAnchor] = useState<number | null>(null);
   const top = useRef<HTMLDivElement>(null);
-  const hl = changes.map((c) => (c.op === "add_cta" && c.added_id ? c.added_id : c.block_id)).join(",");
+  const hl = changes.map((c) => (c.added_id ? c.added_id : c.block_id)).join(",");
   const src = (arm: Arm) =>
     arm === "C" ? `/api/experiments/${exp.id}/preview?arm=C` : `/api/experiments/${exp.id}/preview?arm=${arm}&rev=${rev.id}&hl=${hl}${anchor ? `#xp-chg-${anchor}` : ""}`;
 
@@ -264,7 +265,14 @@ export function VariantReview({
         </div>
       ) : (
         <p className="text-center text-sm text-muted-foreground">
-          {versionC?.summary?.split("\n")[0]} <span className="text-amber-700">Proposal: copy only, not designed, not in the test.</span>
+          {versionC?.summary?.split("\n")[0]}{" "}
+          <span className="text-amber-700">
+            {versionC?.page && "changes" in versionC.page
+              ? `Proposal, not in the test: version C carried into your page (${versionC.page.changes.length} changes, highlighted).`
+              : versionC?.page && "error" in versionC.page
+                ? `Proposal, not in the test. Its page couldn't be built (${versionC.page.error}), so this is its copy only.`
+                : "Proposal, not in the test: copy only."}
+          </span>
         </p>
       )}
 
@@ -287,7 +295,7 @@ export function VariantReview({
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-700">Change {n}</span>
                     <span>{opLabel(c)}</span>
-                    <span className="font-mono">[{c.op === "add_cta" && c.added_id ? c.added_id : c.block_id}]</span>
+                    <span className="font-mono">[{c.added_id ?? c.block_id}]</span>
                     {c.pending_after && (
                       <span className="rounded border border-amber-500/60 px-1.5 text-[10px] uppercase text-amber-700">{c.use_pending ? "claim confirmed" : "subject to approval"}</span>
                     )}
@@ -300,6 +308,8 @@ export function VariantReview({
                       “{(c.before || blockText.get(c.block_id) || "").slice(0, 120)}” <ArrowRight className="inline h-3.5 w-3.5" /> now sits before “
                       {(blockText.get(c.target_block_id) ?? "").slice(0, 120)}”
                     </p>
+                  ) : c.op === "visual_note" ? (
+                    <div className="rounded-md border-2 border-dashed border-slate-300 bg-slate-50 p-2 text-slate-600">Sample image: {c.after}</div>
                   ) : c.op === "add_cta" ? (
                     <div className="rounded-md border border-emerald-400 bg-emerald-50/60 p-2">
                       <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-emerald-700">New button · B, after “{(blockText.get(c.block_id) ?? "").slice(0, 60)}”</div>
@@ -315,7 +325,13 @@ export function VariantReview({
                       </div>
                       <div className="rounded-md border border-emerald-400 bg-emerald-50/60 p-2">
                         <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-emerald-700">After · B</div>
-                        <div>{c.use_pending && c.pending_after ? c.pending_after : c.after}</div>
+                        {c.pending_after && !c.use_pending && (c.after ?? "").trim() === (c.before ?? "").trim() ? (
+                          <div className="text-muted-foreground">
+                            Stays as today unless you confirm the claim. With it: <span className="text-foreground">“{c.pending_after}”</span>
+                          </div>
+                        ) : (
+                          <div>{c.use_pending && c.pending_after ? c.pending_after : c.after}</div>
+                        )}
                       </div>
                     </div>
                   )}
