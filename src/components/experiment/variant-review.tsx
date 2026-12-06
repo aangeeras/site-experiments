@@ -462,7 +462,7 @@ export function PlanNotes({ gaps, dropped }: { gaps: string[]; dropped: Any[] })
         {gaps.length > 0 && (
         <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
           <div className="font-medium">Not carried out: {gaps.length} item{gaps.length === 1 ? "" : "s"} of the page plan</div>
-          <p className="text-xs text-muted-foreground">The plan in step 3 asked for these, but no edit does them. B leaves these parts as they are today; ask for a revision to have them done.</p>
+          <p className="text-xs text-muted-foreground">The page plan asked for these, but no edit does them. B leaves these parts as they are today; ask for a revision to have them done.</p>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-xs">
             {gaps.map((g, i) => (
               <li key={i}>{g}</li>
