@@ -16,7 +16,7 @@
     "cf:build": "opennextjs-cloudflare build",
     "cf:preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "cf:deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
-    "gen:prompt": "node scripts/gen-prompt.mjs",
+    "gen:prompt": "tsx scripts/gen-system-prompt.ts",
     "gen:voc": "tsx scripts/gen-voc.ts",
     "gen:d1-schema": "node scripts/gen-d1-schema.mjs"
   },

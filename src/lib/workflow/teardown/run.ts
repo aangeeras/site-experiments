@@ -1,15 +1,16 @@
 import "server-only";
 import { jsonCall } from "@/lib/llm";
 import type { Block } from "../blocks";
-import { MASTER_PROMPT } from "./master-prompt";
 import { CHECKLIST, checklistForPrompt } from "./checklist";
 import { requestForPrompt, type TeardownRequest } from "./request";
 import { inspectPage, pageForPrompt, type InspectedPage } from "./pages";
 import { mergeChecks, rollup } from "./rollup";
-import { PassASchema, PassBSchema, PassCSchema, SynthesisSchema, type CheckResult, type PassC, type Teardown } from "./schemas";
+import { PassASchema, PassBSchema, PassCSchema, RebuildSchema, SynthesisSchema, type CheckResult, type PassC, type Rebuild, type RebuildOutput, type Teardown } from "./schemas";
+import { checkClaimRules } from "../claim-rules";
 
-// Runs the master-prompt teardown as separate calls (A, B, C in batches,
-// synthesis). Each call gets the full master prompt as its system prompt and
+// Runs the teardown (phase 1) as separate calls (A, B, C in batches,
+// synthesis), then the rebuild (phase 2). Every call gets the same system
+// prompt (prompts/system/system-prompt.md, via buildSystemPrompt) and
 // asks for ONE part as JSON; code merges the parts and computes all totals.
 
 export type TeardownInput = {
@@ -22,8 +23,8 @@ export type TeardownInput = {
   request: TeardownRequest;
   /** Forms on the landing page itself (from its HTML), if any. */
   landingForms?: InspectedPage | null;
-  /** Voice-of-customer block appended to the system prompt (empty when skipped). */
-  vocSystem?: string;
+  /** The agent's system prompt for this run (buildSystemPrompt): identical for every call. */
+  system: string;
 };
 
 const CAPTURE_LIMITS = [
@@ -60,8 +61,8 @@ ${pages.length ? pages.map(pageForPrompt).join("\n\n") : "(none)"}`;
 const JSON_ONLY =
   "For THIS call, ignore the full output format: return ONLY the JSON object described below, nothing else. Quote page copy exactly and briefly (under 15 words per quote). Keep each field to one or two short sentences.";
 
-async function call<T>(schema: import("zod").ZodType<T>, user: string, models: string[], vocSystem = ""): Promise<T> {
-  const { data, usage } = await jsonCall({ schema, system: MASTER_PROMPT + vocSystem, user, temperature: 0.1, maxTokens: 8000 });
+async function call<T>(schema: import("zod").ZodType<T>, user: string, models: string[], system: string, task = "teardown"): Promise<T> {
+  const { data, usage } = await jsonCall({ schema, system, user: `task: ${task}\n\n${user}`, temperature: 0.1, maxTokens: 8000 });
   models.push(usage.model);
   return data as T;
 }
@@ -115,7 +116,8 @@ Do Pass A (messaging flow). First write the buyer messaging data: from <voice_of
 Then one row per: UVP; Motivation x (desired outcomes, pain points, purchase prompts); Value x (unique benefits & advantages, delightful features, dealbreaker needs); Anxiety x (uncertainties, objections, perceived risks); CTA. That is 11 rows.
 JSON: {"buyer_hypothesis":{"source":"hypothesis","motivation":"...","value":"...","anxiety":"..."},"rows":[{"element":"Motivation","sub_type":"pain points","buyer_needs":"...","page_says":"\\"quote\\" or Not on page","gap":"..."}]}`,
     models,
-    input.vocSystem
+    input.system,
+    "teardown (Pass A)"
   );
 
   const passBP = call(
@@ -125,7 +127,8 @@ JSON: {"buyer_hypothesis":{"source":"hypothesis","motivation":"...","value":"...
 Do Pass B (page architecture). Map the page's actual sections onto the 8 ideal slots: Navigation; Hero; Motivation-matching section; Value-demonstration section; Skepticism-addressing section; Climax section; Additional objections (FAQ); Final CTA repeated. One row per slot.
 JSON: {"sections_in_order":["..."],"rows":[{"slot":"Hero","status":"present|partial|missing","section":"which page section fills it","proof":"proof in this section, or none","issue":"..."}],"ordering_note":"one or two lines on ordering problems, or empty"}`,
     models,
-    input.vocSystem
+    input.system,
+    "teardown (Pass B)"
   );
 
   const batches: string[][] = [
@@ -150,7 +153,8 @@ ${userAdded}
 Score each 0, 1, 2 or "N/A" (with na_reason). details = the evidence, quoting short exact page copy or describing what you looked for and where. solution = a specific fix with ready-to-use replacement copy where the fix is copy, or "—" for a 2.
 JSON: {"checks":[{"id":"${ids[0]}","score":1,"na_reason":"","details":"...","solution":"..."}]}`,
       models,
-      input.vocSystem
+      input.system,
+      "teardown (Pass C checklist batch)"
     );
   });
   const [passA, passB, ...batchResults] = await Promise.all([passAP, passBP, ...batchPs]);
@@ -171,11 +175,13 @@ Messaging gaps (Pass A): ${passA.rows.map((r) => `${r.element}/${r.sub_type}: ${
 Architecture (Pass B): ${passB.rows.map((r) => `${r.slot}: ${r.status}${r.issue ? ` (${r.issue})` : ""}`).join(" | ")}
 Checks below 2: ${weak.join(" | ")}
 
-Now write: the Snapshot (3-5 sentences, include the overall score and weakest pillar); Assumptions & scope (pages reviewed, what could not be loaded or tested, whether buyer data is a hypothesis, assumptions for empty request fields); the Recommended messaging flow in the pet-door format with draft copy for this buyer; the Recommended page outline (one item per ideal slot: draft headline, 1-2 lines of content, proof to place, and whether existing content is reused); the Top 5 priority fixes ranked by impact relative to effort (problem in one line, the fix, draft copy, checks and pillar resolved); and a falsifiable hypothesis for testing fix #1 as an A/B variant of THIS page's copy and order: "If we <change> for <buyer>, then <the primary conversion> will increase because <evidence>".
-Draft copy must not invent product facts, numbers, customers or certifications that are not on the page; where a fix needs one, write a clearly marked placeholder like [customer name].
-JSON: {"snapshot":"...","assumptions":["..."],"messaging_flow":{"uvp":"...","motivation":["..."],"value":["..."],"anxiety":["..."],"cta":"..."},"outline":[{"slot":"Hero","headline":"...","content":"...","proof":"...","reuse":"..."}],"top_fixes":[{"rank":1,"problem":"...","fix":"...","draft_copy":"...","checks":["1.1"],"pillar":"Value"}],"hypothesis":"..."}`,
+Now write: the Snapshot (3-5 sentences, include the overall score and weakest pillar); the Assumptions (pages reviewed, what could not be loaded or tested, whether buyer data came from the research or is a hypothesis, assumptions for empty request fields); the Top 5 priority fixes ranked by impact relative to effort (problem in one line, the fix, draft copy, checks and pillar resolved); and a falsifiable hypothesis for testing fix #1 as an A/B variant of THIS page's copy and order: "If we <change> for <buyer>, then <the primary conversion> will increase because <evidence>".
+The rebuilt page is written in a separate rebuild call, so do not write a page outline here.
+Draft copy must not invent product facts, numbers, customers or certifications that are not on the page; where a fix needs one, flag it as in <grounding>.
+JSON: {"snapshot":"...","assumptions":["..."],"top_fixes":[{"rank":1,"problem":"...","fix":"...","draft_copy":"...","checks":["1.1"],"pillar":"Value"}],"hypothesis":"..."}`,
     models,
-    input.vocSystem
+    input.system,
+    "teardown (synthesis)"
   );
   synthesis.top_fixes.sort((a, b) => a.rank - b.rank);
 
@@ -218,11 +224,102 @@ export async function rescoreChecks(input: TeardownInput, baseline: CheckResult[
       PassCSchema,
       `${head}\n\nScore ONLY these checks for this page (Pass C), same rules:\n${checklistForPrompt(todo)}\nJSON: {"checks":[{"id":"${todo[0]}","score":1,"na_reason":"","details":"...","solution":"—"}]}`,
       models,
-      input.vocSystem
+      input.system,
+      "teardown (re-score the A/B variant's checks)"
     );
   }));
   const results: PassC["checks"] = rescored.flatMap((r) => r.checks);
   // carry Form Design + user-added rows over unchanged
   for (const c of baseline) if ((c.requirement >= 7 || c.user_added) && c.score !== null) results.push({ id: c.id, score: c.score, na_reason: "", details: c.details, solution: c.solution });
   return mergeChecks(results, forced, { allowUserAdded: baseline.some((c) => c.user_added) });
+}
+
+// ---- Phase 2: rebuild the page's copy from the teardown ----
+
+const REBUILD_TIMEOUT_MS = 240_000;
+// Common words the superlative rule matches that are not claims in rebuilt copy.
+const NOT_CLAIMS = new Set(["only", "first"]);
+
+/**
+ * Numbers, certifications and superlatives the rebuilt copy adds that are not
+ * on the current page and that the model did not flag itself. Works sentence
+ * by sentence: a sentence carrying a [NEEDS …] flag is already accounted for.
+ */
+export function autoFlags(baselineText: string, out: RebuildOutput): string[] {
+  const pieces: Array<{ where: string; text: string }> = [
+    { where: "Hero", text: `${out.hero.headline}\n${out.hero.subhead}` },
+    ...out.hero_alternatives.map((h, i) => ({ where: `Hero alternative ${i + 1}`, text: `${h.headline}\n${h.subhead}` })),
+    ...out.sections.map((s) => ({ where: s.name || "Section", text: s.copy })),
+  ];
+  const flags: string[] = [];
+  const seen = new Set<string>();
+  for (const p of pieces) {
+    for (const raw of p.text.split(/\n+|(?<=[.!?])\s+/)) {
+      const sentence = raw.replace(/^\s*(?:[-•*]\s*)?(?:[A-Za-z ]{2,20}:\s+)?/, "").trim();
+      if (!sentence || /\[NEEDS (?:PROOF|PRODUCT CONFIRMATION)/i.test(sentence)) continue;
+      const { hits } = checkClaimRules(baselineText, [{ block_id: p.where, before: "", after: sentence }]);
+      const claims = hits.filter((h) => h.kind !== "name" && h.kind !== "hedge_removed" && !(h.kind === "superlative" && NOT_CLAIMS.has(h.token)));
+      if (!claims.length) continue;
+      const key = `${p.where}|${sentence}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const kinds = [...new Set(claims.map((h) => h.kind))].join(", ");
+      const quote = sentence.length > 140 ? `${sentence.slice(0, 137)}…` : sentence;
+      flags.push(`[CHECK: "${quote}" (${p.where}) has a ${kinds} that is not on the current page: confirm it or remove it]`);
+    }
+  }
+  return flags;
+}
+
+/** Phase 2: the rebuilt page, solving the teardown's findings. Throws on failure. */
+export async function runRebuild(input: TeardownInput, t: Teardown): Promise<Extract<Rebuild, { status: "ok" }>> {
+  const models: string[] = [];
+  const request = requestForPrompt(input.targetUrl, input.request, input.audience, input.goal);
+  const weak = t.checks.filter((c) => c.score !== null && c.score < 2).map((c) => `${c.id} (${c.pillar}) score ${c.score}: ${c.details} → ${c.solution}`);
+  const findings = `TEARDOWN FINDINGS (phase 1, done): the problems the rebuild must solve.
+Snapshot: ${t.synthesis.snapshot}
+Totals: overall ${t.rollup.overall.earned}/${t.rollup.overall.possible} (${t.rollup.overall.pct}%); by pillar ${t.rollup.by_pillar.map((p) => `${p.pillar} ${p.earned}/${p.possible}`).join(", ")}; weakest pillar ${t.rollup.weakest_pillar}.
+Messaging gaps (Pass A): ${t.pass_a.rows.map((r) => `${r.element}/${r.sub_type}: ${r.gap}`).join(" | ")}
+Architecture (Pass B): ${t.pass_b.rows.map((r) => `${r.slot}: ${r.status}${r.issue ? ` (${r.issue})` : ""}`).join(" | ")}${t.pass_b.ordering_note ? `\nOrdering: ${t.pass_b.ordering_note}` : ""}
+Checks below 2: ${weak.join(" | ")}
+Top fixes: ${t.synthesis.top_fixes.map((f) => `${f.rank}. ${f.problem} → ${f.fix}`).join(" | ")}
+Pages reviewed: ${t.pages_reviewed.map((p) => `${p.role}: ${p.url} (${p.note})`).join("; ")}`;
+
+  const user = `${request}
+
+${pageContext(input, [])}
+
+${findings}
+
+Now do phase 2: rebuild this page's copy, following <phase_2_rebuild> (with <uvp_method>, <editing_method> and <feature_sections>) and <grounding>. Return ONLY the rebuild JSON below, nothing else. Put each section's copy in "copy" as one string, with labelled lines (Headline:, Subhead:, Body:, Bullets:, CTA:, Proof:). Scores are out of 50.
+JSON: {"summary":"...","sections":[{"name":"Hero","copy":"Headline: ...\\nSubhead: ...\\nCTA: ...\\nProof: ...","notes":"..."}],"hero":{"headline":"...","subhead":"...","score":42},"hero_alternatives":[{"headline":"...","subhead":"...","score":40,"hypothesis":"..."}],"after_click":"...","open_flags":["[NEEDS PROOF: ...]"]}`;
+
+  const { data, usage } = await jsonCall({
+    schema: RebuildSchema,
+    system: input.system,
+    user: `task: rebuild\n\n${user}`,
+    temperature: 0.3,
+    maxTokens: 16_000,
+    reasoningEffort: "medium",
+  });
+  models.push(usage.model);
+  const baselineText = input.blocks.map((b) => b.text).join("\n");
+  return { status: "ok", ...data, auto_flags: autoFlags(baselineText, data), models, created_at: new Date().toISOString() };
+}
+
+/** The rebuild for the workflow: never throws, and gives up after a few minutes, so it can't stop the teardown or the A/B test. */
+export async function rebuildSafely(input: TeardownInput, t: Teardown): Promise<Rebuild> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      runRebuild(input, t),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`timed out after ${REBUILD_TIMEOUT_MS / 60_000} minutes`)), REBUILD_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (e) {
+    return { status: "failed", error: (e instanceof Error ? e.message : String(e)).slice(0, 500), created_at: new Date().toISOString() };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }

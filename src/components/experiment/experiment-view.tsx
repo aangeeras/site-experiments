@@ -119,7 +119,7 @@ function WorkflowProgress({ exp, revisions }: { exp: Any; revisions: Any[] }) {
   const readsVoc = !!voc && voc.choice !== "none";
   const stages = [
     ...(readsVoc ? [{ key: "voc", label: "Reading your voice-of-customer analysis", expectedMs: 45000 }] : []),
-    { key: "assess", label: "Teardown: messaging, architecture and the scored checklist", expectedMs: 150000 },
+    { key: "assess", label: "Teardown (messaging, architecture, scored checklist), then the rebuilt page", expectedMs: 240000 },
   ];
   for (let p = 1; p <= passes; p++) {
     stages.push(

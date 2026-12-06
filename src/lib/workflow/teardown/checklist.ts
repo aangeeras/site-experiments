@@ -188,3 +188,13 @@ export function checklistForPrompt(ids?: string[]): string {
     )
     .join("\n");
 }
+
+/** The whole checklist for the system prompt, grouped under its Conversion Requirements. */
+export function checklistForSystemPrompt(): string {
+  return Object.entries(REQUIREMENTS)
+    .map(([n, name]) => {
+      const rows = CHECKLIST.filter((c) => c.requirement === Number(n));
+      return `${n}. ${name} (judged on: ${REQUIREMENT_PAGES[Number(n)]})\n${checklistForPrompt(rows.map((c) => c.id))}`;
+    })
+    .join("\n\n");
+}

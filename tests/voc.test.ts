@@ -98,12 +98,13 @@ describe("voice of customer", () => {
     expect(ready).toMatchObject({ choice: "connected", chars: VOC_PROMPT.length, json: true });
     expect(ready?.full).toBeUndefined(); // not copied into every experiment row
     expect(ready?.digest).toBeUndefined();
-    const block = voc.vocSystemBlock(ready);
-    expect(block).toContain("VOICE OF CUSTOMER — read this before anything else");
+    const block = voc.vocSection(ready);
+    expect(block).toMatch(/^<voice_of_customer source="Sarvam lead-qualification page/);
     expect(block).toContain(VOC_PROMPT);
-    expect(block).toContain("Never turn a customer's wish or quote into a new product claim");
-    expect(voc.vocSystemBlock(voc.vocChoiceRecord({ choice: "connected" }))).toBe(""); // not read yet
-    expect(voc.vocSystemBlock(voc.vocChoiceRecord({ choice: "none" }))).toBe("");
+    // The same section before and after reading: the built-in analysis never changes the prompt.
+    expect(voc.vocSection(voc.vocChoiceRecord({ choice: "connected" }))).toBe(block);
+    expect(voc.vocSection(null)).toBe(block);
+    expect(voc.vocSection(voc.vocChoiceRecord({ choice: "none" }))).toContain("Not supplied for this run");
   });
 
   it("keeps a JSON upload's parameters and puts it in the prompt verbatim when it fits", async () => {
@@ -114,7 +115,8 @@ describe("voice of customer", () => {
     expect(calls.length).toBe(0);
     expect(ready?.text).toBeUndefined();
     expect(ready?.sha256).toMatch(/^[0-9a-f]{64}$/);
-    const block = voc.vocSystemBlock(ready);
+    const block = voc.vocSection(ready);
+    expect(block).toContain("instead of the team's standing analysis");
     expect(block).toContain("segment: Insurance growth leads");
     expect(block).toContain("# top_pains\n- missed leads after 7pm");
     expect(block).toContain("# nps_drivers\nspeed: 0.62");
@@ -134,7 +136,8 @@ describe("voice of customer", () => {
     expect(calls.at(-1)!.user).toContain("Merge these part digests");
     expect(ready?.full).toBeUndefined();
     expect(ready?.digest?.overview).toBe("merged overview");
-    const block = voc.vocSystemBlock(ready);
+    const block = voc.vocSection(ready);
+    expect(block).toContain('form="summary"');
     expect(block).toContain("too long to include verbatim");
     expect(block).toContain('Want fewer missed leads (strong) — "we lose half our leads after 7pm"');
   });

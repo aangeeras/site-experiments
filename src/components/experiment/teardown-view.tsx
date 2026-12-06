@@ -3,6 +3,7 @@
 import { Download, FileText } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Teardown, CheckResult } from "@/lib/workflow/teardown/schemas";
+import { RebuildView } from "./rebuild-view";
 
 const pctText = (p: number | null) => (p === null ? "N/A" : `${Math.round(p)}%`);
 
@@ -66,6 +67,8 @@ function Table({ head, rows }: { head: string[]; rows: React.ReactNode[][] }) {
 
 export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: string }) {
   const s = t.synthesis;
+  // Only on teardowns made before the rebuilt page replaced them.
+  const mf = s.messaging_flow;
   const byReq = new Map<number, CheckResult[]>();
   for (const c of t.checks) byReq.set(c.requirement, [...(byReq.get(c.requirement) ?? []), c]);
 
@@ -143,6 +146,8 @@ export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: s
         <b>Hypothesis (A/B test of fix #{t.chosen_fix.rank}):</b> {t.hypothesis}
       </div>
 
+      <RebuildView t={t} experimentId={experimentId} />
+
       <div className="space-y-2">
         <Fold title={`Scorecard: ${t.checks.length} checks (${t.rollup.overall.scored} scored, ${t.rollup.overall.na} N/A)`}>
           <div className="space-y-4">
@@ -217,41 +222,45 @@ export function TeardownView({ t, experimentId }: { t: Teardown; experimentId: s
           {t.pass_b.ordering_note && <p className="mt-2 text-xs">{t.pass_b.ordering_note}</p>}
         </Fold>
 
-        <Fold title="Recommended messaging flow">
-          <dl className="space-y-1 text-sm">
-            <div>
-              <dt className="inline font-medium">UVP: </dt>
-              <dd className="inline">{s.messaging_flow.uvp}</dd>
-            </div>
-            {(["motivation", "value", "anxiety"] as const).map((k) => (
-              <div key={k}>
-                <dt className="inline font-medium capitalize">{k}: </dt>
-                <dd className="inline">{s.messaging_flow[k].join("; ")}</dd>
+        {mf && (
+          <Fold title="Recommended messaging flow">
+            <dl className="space-y-1 text-sm">
+              <div>
+                <dt className="inline font-medium">UVP: </dt>
+                <dd className="inline">{mf.uvp}</dd>
               </div>
-            ))}
-            <div>
-              <dt className="inline font-medium">CTA: </dt>
-              <dd className="inline">{s.messaging_flow.cta}</dd>
-            </div>
-          </dl>
-        </Fold>
+              {(["motivation", "value", "anxiety"] as const).map((k) => (
+                <div key={k}>
+                  <dt className="inline font-medium capitalize">{k}: </dt>
+                  <dd className="inline">{mf[k].join("; ")}</dd>
+                </div>
+              ))}
+              <div>
+                <dt className="inline font-medium">CTA: </dt>
+                <dd className="inline">{mf.cta}</dd>
+              </div>
+            </dl>
+          </Fold>
+        )}
 
-        <Fold title="Recommended page outline">
-          <ol className="space-y-2 text-sm">
-            {s.outline.map((o, i) => (
-              <li key={i}>
-                <div className="font-medium">
-                  {i + 1}. {o.slot}: “{o.headline}”
-                </div>
-                <div className="line-clamp-2 text-xs text-muted-foreground">
-                  {o.content}
-                  {o.proof ? ` Proof: ${o.proof}.` : ""}
-                  {o.reuse ? ` (${o.reuse})` : ""}
-                </div>
-              </li>
-            ))}
-          </ol>
-        </Fold>
+        {s.outline.length > 0 && (
+          <Fold title="Recommended page outline">
+            <ol className="space-y-2 text-sm">
+              {s.outline.map((o, i) => (
+                <li key={i}>
+                  <div className="font-medium">
+                    {i + 1}. {o.slot}: “{o.headline}”
+                  </div>
+                  <div className="line-clamp-2 text-xs text-muted-foreground">
+                    {o.content}
+                    {o.proof ? ` Proof: ${o.proof}.` : ""}
+                    {o.reuse ? ` (${o.reuse})` : ""}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </Fold>
+        )}
 
         <Fold title="Assumptions & scope">
           <ul className="list-disc space-y-1 pl-5 text-xs">

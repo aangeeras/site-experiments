@@ -85,13 +85,17 @@ export type PassC = z.infer<typeof PassCSchema>;
 export const SynthesisSchema = z.object({
   snapshot: text,
   assumptions: list.default([]),
-  messaging_flow: z.object({
-    uvp: text,
-    motivation: list,
-    value: list,
-    anxiety: list,
-    cta: text,
-  }),
+  // Written by teardowns before the rebuild existed; the rebuild replaces them.
+  // Optional so both old and new teardowns load.
+  messaging_flow: z
+    .object({
+      uvp: text,
+      motivation: list,
+      value: list,
+      anxiety: list,
+      cta: text,
+    })
+    .optional(),
   outline: z
     .array(
       z.object({
@@ -102,7 +106,7 @@ export const SynthesisSchema = z.object({
         reuse: text.default(""),
       })
     )
-    .min(3),
+    .default([]),
   top_fixes: z
     .array(
       z.object({
@@ -159,4 +163,41 @@ export type Teardown = {
   hypothesis: string;
   chosen_fix: Synthesis["top_fixes"][number];
   models: string[];
+  /** Phase 2. Absent on teardowns made before the rebuild existed. */
+  rebuild?: Rebuild;
 };
+
+// ---- Phase 2: the rebuilt page (one call after the teardown) ----
+
+/** Section copy as one block of text; models sometimes return {headline, body, bullets…}. */
+const copyText = z
+  .union([z.string(), z.array(z.string()), z.record(z.string(), z.unknown()), z.null()])
+  .transform((v) => {
+    if (v === null) return "";
+    if (typeof v === "string") return v;
+    if (Array.isArray(v)) return v.join("\n");
+    return Object.entries(v)
+      .map(([k, x]) => `${k.charAt(0).toUpperCase()}${k.slice(1).replace(/_/g, " ")}: ${Array.isArray(x) ? x.map((i) => `\n- ${String(i)}`).join("") : String(x ?? "")}`)
+      .join("\n");
+  });
+const score50 = z.coerce.number().min(0).max(50).catch(0);
+
+export const RebuildSchema = z.object({
+  summary: text,
+  sections: z.array(z.object({ name: text, copy: copyText, notes: text.default("") })).min(3),
+  hero: z.object({ headline: text, subhead: text.default(""), score: score50 }),
+  hero_alternatives: z.array(z.object({ headline: text, subhead: text.default(""), score: score50, hypothesis: text.default("") })).default([]),
+  after_click: text.default(""),
+  open_flags: list.default([]),
+});
+export type RebuildOutput = z.infer<typeof RebuildSchema>;
+
+export type Rebuild =
+  | (RebuildOutput & {
+      status: "ok";
+      /** Numbers, certifications and superlatives in the copy that are not on the current page and that the model did not flag itself. */
+      auto_flags: string[];
+      models: string[];
+      created_at: string;
+    })
+  | { status: "failed"; error: string; created_at: string };

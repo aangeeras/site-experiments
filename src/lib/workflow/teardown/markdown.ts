@@ -57,19 +57,26 @@ export function teardownMarkdown(t: Teardown, title?: string): string {
   for (const p of t.rollup.by_pillar) L.push(`| ${p.pillar} | ${p.earned} / ${p.possible} | ${pct(p)} |`);
   L.push("");
 
-  L.push("## 7. Recommended messaging flow", "");
-  L.push(`- **UVP:** ${s.messaging_flow.uvp}`);
-  L.push(`- **Motivation:** ${s.messaging_flow.motivation.join("; ")}`);
-  L.push(`- **Value:** ${s.messaging_flow.value.join("; ")}`);
-  L.push(`- **Anxiety:** ${s.messaging_flow.anxiety.join("; ")}`);
-  L.push(`- **CTA:** ${s.messaging_flow.cta}`, "");
+  // Teardowns made before the rebuild existed carry a messaging flow and an
+  // outline; newer ones carry the rebuilt page instead (section 10).
+  const mf = s.messaging_flow;
+  if (mf) {
+    L.push("## 7. Recommended messaging flow", "");
+    L.push(`- **UVP:** ${mf.uvp}`);
+    L.push(`- **Motivation:** ${mf.motivation.join("; ")}`);
+    L.push(`- **Value:** ${mf.value.join("; ")}`);
+    L.push(`- **Anxiety:** ${mf.anxiety.join("; ")}`);
+    L.push(`- **CTA:** ${mf.cta}`, "");
+  }
 
-  L.push("## 8. Recommended page outline", "");
-  s.outline.forEach((o, i) => {
-    L.push(`${i + 1}. **${o.slot}**: "${o.headline}"`);
-    L.push(`   ${o.content}${o.proof ? ` Proof: ${o.proof}.` : ""}${o.reuse ? ` (${o.reuse})` : ""}`);
-  });
-  L.push("");
+  if (s.outline.length) {
+    L.push("## 8. Recommended page outline", "");
+    s.outline.forEach((o, i) => {
+      L.push(`${i + 1}. **${o.slot}**: "${o.headline}"`);
+      L.push(`   ${o.content}${o.proof ? ` Proof: ${o.proof}.` : ""}${o.reuse ? ` (${o.reuse})` : ""}`);
+    });
+    L.push("");
+  }
 
   L.push("## 9. Top 5 priority fixes", "");
   for (const f of s.top_fixes) {
@@ -77,6 +84,33 @@ export function teardownMarkdown(t: Teardown, title?: string): string {
     L.push(`   Fix: ${f.fix}`);
     if (f.draft_copy) L.push(`   Draft copy: ${f.draft_copy}`);
     L.push(`   Resolves: ${f.checks.join(", ") || "—"} (${f.pillar || "—"})`);
+  }
+  L.push("", `Hypothesis for the A/B test: ${t.hypothesis}`, "");
+
+  const r = t.rebuild;
+  if (r?.status === "ok") {
+    L.push("## 10. Rebuilt page", "", r.summary, "");
+    L.push(`**Hero (UVP ${r.hero.score}/50):** ${r.hero.headline}`);
+    if (r.hero.subhead) L.push(`${r.hero.subhead}`);
+    L.push("");
+    if (r.hero_alternatives.length) {
+      L.push("Alternatives to test:");
+      for (const h of r.hero_alternatives) L.push(`- **${h.headline}**${h.subhead ? ` / ${h.subhead}` : ""} (${h.score}/50): ${h.hypothesis}`);
+      L.push("");
+    }
+    for (const sec of r.sections) {
+      L.push(`### ${sec.name}`, "", sec.copy, "");
+      if (sec.notes) L.push(`_Why: ${sec.notes}_`, "");
+    }
+    if (r.after_click) L.push(`**After the click:** ${r.after_click}`, "");
+    const flags = [...r.open_flags, ...r.auto_flags];
+    if (flags.length) {
+      L.push("### Open flags", "");
+      for (const f of flags) L.push(`- ${f}`);
+      L.push("");
+    }
+  } else if (r?.status === "failed") {
+    L.push("## 10. Rebuilt page", "", `The rebuild did not complete (${r.error}). Retry it from the experiment page.`, "");
   }
   L.push("", `_Generated with ${t.models.join(", ")}. Totals computed in code from the scored checks; N/A rows excluded._`);
   return L.join("\n");
