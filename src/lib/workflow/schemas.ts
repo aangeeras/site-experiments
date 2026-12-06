@@ -114,6 +114,8 @@ const OP_ALIASES: Record<string, string> = {
   move_before: "move_before", move: "move_before", reorder: "move_before", move_above: "move_before",
   add_cta: "add_cta", add_button: "add_cta", new_cta: "add_cta", insert_cta: "add_cta", add: "add_cta",
   visual_note: "visual_note", image: "visual_note", visual: "visual_note", image_note: "visual_note", placeholder: "visual_note",
+  remove_section: "remove_section", cut_section: "remove_section", delete_section: "remove_section", hide_section: "remove_section", cut: "remove_section",
+  add_section: "add_section", new_section: "add_section", insert_section: "add_section",
 };
 const DEST = (v: unknown): "platform" | "sales" | undefined => {
   const s = String(v ?? "").toLowerCase();
@@ -135,11 +137,13 @@ export const ChangeSchema = z.preprocess(
       destination: DEST(r.destination ?? r.dest ?? r.goes_to ?? r.kind),
       pending_after: pick("pending_after", "with_claim", "after_with_claim", "pending"),
       pending_claim: pick("pending_claim", "claim", "claim_to_confirm"),
+      body: pick("body", "paragraph", "body_text"),
+      bullets: Array.isArray(r.bullets) ? (r.bullets as unknown[]).map((x) => String(x)).filter((x) => x.trim()).slice(0, 6) : undefined,
     };
   },
   z.object({
     block_id: z.string().min(1),
-    op: z.enum(["rewrite", "move_before", "cta", "add_cta", "visual_note"]), // visual_note: a sample box for a new image, reviewers only
+    op: z.enum(["rewrite", "move_before", "cta", "add_cta", "visual_note", "remove_section", "add_section"]), // visual_note: a sample box for a new image, reviewers only
     after: z.string().optional(), // new text (rewrite / cta / add_cta); always the safe, supported version
     target_block_id: z.string().optional(), // for move_before
     rationale: z.string(),
@@ -147,6 +151,8 @@ export const ChangeSchema = z.preprocess(
     pending_after: z.string().optional(), // the same text with a pending claim, used only if a reviewer confirms it
     pending_claim: z.string().optional(), // that claim, named
     use_pending: z.boolean().optional(), // set by the reviewer (Confirm), never by the model
+    body: z.string().optional(), // add_section: a short paragraph
+    bullets: z.array(z.string()).optional(), // add_section: up to six bullets
   })
 );
 export type Change = z.infer<typeof ChangeSchema>;

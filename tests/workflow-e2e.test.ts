@@ -12,7 +12,7 @@ process.env.GROQ_API_KEY = "test";
 
 type Call = { system: string; user: string; maxTokens?: number; reasoningEffort?: string };
 const calls: Call[] = [];
-const behaviour = { rebuildFails: false, repairFails: false };
+const behaviour = { rebuildFails: false, repairFails: false, withPlan: false, followupFails: false };
 
 vi.mock("@/lib/llm", () => ({
   jsonCall: vi.fn(async (opts: Call & { schema: { parse: (x: unknown) => unknown } }) => {
@@ -70,6 +70,16 @@ vi.mock("@/lib/llm", () => ({
         hero_alternatives: [{ headline: "Stop losing leads after 7pm", subhead: "", score: 38, hypothesis: "Pain beats desire for this buyer" }],
         after_click: "The demo form should promise a call in the buyer's language.",
         open_flags: ["[NEEDS PROOF: latency figure]"],
+        ...(behaviour.withPlan
+          ? {
+              page_plan: [
+                { section: "S1", job_today: "hero", decision: "rewrite", new_job: "hero for business buyers" },
+                { section: "S2", job_today: "how it works", decision: "rewrite", new_job: "value" },
+                { section: "S3", job_today: "contact", decision: "cut", note: "the hero carries the sales button" },
+              ],
+              additions: [{ slot: "FAQ", layout_from: "S2", after: "S2" }],
+            }
+          : {}),
       };
     } else if (u.startsWith("task: ab_variant (repair)")) {
       if (behaviour.repairFails) throw new Error("repair unavailable");
@@ -84,6 +94,19 @@ vi.mock("@/lib/llm", () => ({
           { block_id: heads[1], op: "visual_note", after: "A site-visit booking on a calendar", rationale: "show the outcome" },
         ],
         summary: "Version C on the page.",
+      };
+    } else if (u.startsWith("task: ab_variant") && u.includes("These plan items were skipped")) {
+      // The follow-up for the plan items the first pass skipped: a cut and an added FAQ.
+      if (behaviour.followupFails) throw new Error("provider overloaded");
+      const plan = u.slice(u.indexOf("PAGE PLAN FOR"), u.indexOf("PAGE BLOCKS"));
+      const cut = plan.match(/^S\d+ \[(b\d+)\] .*: CUT/m)![1];
+      const add = plan.match(/^ADD "FAQ" after S\d+ \[(b\d+)\], layout from S\d+ \[(b\d+)\]/m)!;
+      data = {
+        changes: [
+          { block_id: cut, op: "remove_section", rationale: "plan: cut" },
+          { block_id: add[1], op: "add_section", target_block_id: add[2], after: "Questions buyers ask", body: "Short answers on languages and your CRM.", bullets: ["Which languages does it speak?", "Is it the best in India?"], rationale: "plan: FAQ" },
+        ],
+        summary: "Filled the gaps.",
       };
     } else if (u.startsWith("task: ab_variant") && u.includes("carry version B into this page")) {
       // The full rework: every section, an added sales button, a pending claim,
@@ -480,5 +503,57 @@ describe("versions B and C, the full rework, and the two next steps", () => {
     expect(rev.variant_html).not.toContain("99.9%");
     // The rest of the rework is still there.
     expect(rev.variant_html).toContain("Call every lead while they still care, in their own language");
+  }, 90_000);
+});
+
+describe("the page plan drives the writer", () => {
+  it("gives the writer the plan, fills what it skipped in one more call, and keeps only supported claims in a new section", async () => {
+    behaviour.withPlan = true;
+    calls.length = 0;
+    try {
+      const id = await newTwoVersionExperiment();
+      const exp = await runUntilIdle(id);
+      expect(exp.status).toBe("awaiting_approval");
+      expect(exp.assessment.rebuild.page_plan.map((p: { decision: string }) => p.decision)).toEqual(["rewrite", "rewrite", "cut"]);
+
+      const writer = calls.filter((c) => c.user.startsWith("task: ab_variant\n"));
+      expect(writer).toHaveLength(2); // the page is short: one pass, then one follow-up
+      expect(writer[0].user).toContain("PAGE PLAN FOR THE PAGE");
+      expect(writer[0].user).toMatch(/^S3 \[b\d+\] "Talk to us": CUT/m);
+      expect(writer[0].user).toMatch(/^ADD "FAQ" after S2/m);
+      expect(writer[1].user).toContain("These plan items were skipped");
+      const followPlan = writer[1].user.slice(writer[1].user.indexOf("PAGE PLAN FOR"), writer[1].user.indexOf("PAGE BLOCKS"));
+      expect(followPlan).not.toMatch(/^S1 /m); // only the gaps
+      expect(followPlan).toMatch(/^S3 \[b\d+\] "Talk to us": CUT/m);
+
+      const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
+      expect(rev.projection.coverage_gaps).toEqual([]);
+      const ops = rev.changes.map((c: { op: string }) => c.op);
+      expect(ops).toContain("remove_section");
+      const faq = rev.changes.find((c: { op: string }) => c.op === "add_section");
+      expect(faq.bullets).toEqual(["Which languages does it speak?"]); // "the best in India" isn't on the page
+      expect(rev.variant_html).toContain("Questions buyers ask");
+      expect(rev.variant_html).not.toContain("best in India");
+      expect(rev.variant_html).not.toContain(">Contact us<"); // the cut section is gone
+      expect(rev.claim_check.rules.pass).toBe(true);
+    } finally {
+      behaviour.withPlan = false;
+    }
+  }, 90_000);
+
+  it("reports plan items still not carried out, and never blocks the version", async () => {
+    behaviour.withPlan = true;
+    behaviour.followupFails = true;
+    try {
+      const id = await newTwoVersionExperiment();
+      const exp = await runUntilIdle(id);
+      expect(exp.status).toBe("awaiting_approval");
+      const { data: rev } = await db.from("variant_revisions").select("*").eq("id", exp.current_revision_id).single();
+      expect(rev.projection.coverage_gaps).toEqual(['S3 "Talk to us": planned to cut, but no edit does it', 'New section "FAQ" was planned but not added']);
+      expect(rev.variant_html).toContain("Call every lead while they still care, in their own language");
+    } finally {
+      behaviour.withPlan = false;
+      behaviour.followupFails = false;
+    }
   }, 90_000);
 });

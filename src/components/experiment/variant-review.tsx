@@ -76,6 +76,8 @@ function Panel({ src, arm, device, title }: { src: string; arm: Arm; device: "de
 function opLabel(c: Any): string {
   if (c.op === "add_cta") return `Added button → ${c.destination === "sales" ? "talk to sales" : "the platform"}`;
   if (c.op === "visual_note") return "Sample image (reviewers only; visitors never see it)";
+  if (c.op === "remove_section") return "Section removed";
+  if (c.op === "add_section") return "New section";
   return c.op === "cta" ? "Button label" : c.op === "move_before" ? "Moved section" : "Text rewrite";
 }
 
@@ -112,6 +114,7 @@ export function VariantReview({
   const versionC = exp.assessment?.rebuild_industry?.status === "ok" ? exp.assessment.rebuild_industry : null;
   const pending = changes.map((c, i) => ({ c, i })).filter(({ c }) => c.pending_after);
   const dropped: Any[] = rev.projection?.dropped_edits ?? [];
+  const gaps: string[] = rev.projection?.coverage_gaps ?? [];
 
   // ✗: what's wrong with the current page; ✓: what each change does.
   const fix = exp.assessment?.chosen_fix;
@@ -308,6 +311,26 @@ export function VariantReview({
                       “{(c.before || blockText.get(c.block_id) || "").slice(0, 120)}” <ArrowRight className="inline h-3.5 w-3.5" /> now sits before “
                       {(blockText.get(c.target_block_id) ?? "").slice(0, 120)}”
                     </p>
+                  ) : c.op === "remove_section" ? (
+                    <div className="rounded-md border border-red-300 bg-red-50/60 p-2">
+                      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-red-700">Removed in B</div>
+                      <div className="text-muted-foreground line-through">{(c.before || blockText.get(c.block_id) || "").slice(0, 160)}</div>
+                    </div>
+                  ) : c.op === "add_section" ? (
+                    <div className="rounded-md border border-emerald-400 bg-emerald-50/60 p-2">
+                      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-emerald-700">
+                        New section · B, after “{(blockText.get(c.block_id) ?? "").slice(0, 60)}”, in the layout of “{(blockText.get(c.target_block_id) ?? "").slice(0, 60)}”
+                      </div>
+                      <div className="font-medium">{c.after}</div>
+                      {c.body && <div className="mt-1">{c.body}</div>}
+                      {c.bullets?.length > 0 && (
+                        <ul className="mt-1 list-disc pl-5">
+                          {c.bullets.map((x: string, j: number) => (
+                            <li key={j}>{x}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
                   ) : c.op === "visual_note" ? (
                     <div className="rounded-md border-2 border-dashed border-slate-300 bg-slate-50 p-2 text-slate-600">Sample image: {c.after}</div>
                   ) : c.op === "add_cta" ? (
@@ -341,6 +364,17 @@ export function VariantReview({
             </ul>
           </div>
         ))}
+        {gaps.length > 0 && (
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
+            <div className="font-medium">Not carried out: {gaps.length} item{gaps.length === 1 ? "" : "s"} of the page plan</div>
+            <p className="text-xs text-muted-foreground">The plan in step 3 asked for these, but no edit does them. B leaves these parts as they are today; ask for a revision to have them done.</p>
+            <ul className="mt-2 list-disc space-y-1 pl-5 text-xs">
+              {gaps.map((g, i) => (
+                <li key={i}>{g}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {dropped.length > 0 && (
           <div className="rounded-lg border border-border p-3 text-sm">
             <div className="font-medium">Left as they are: {dropped.length} edit{dropped.length === 1 ? "" : "s"} the claims check rejected</div>

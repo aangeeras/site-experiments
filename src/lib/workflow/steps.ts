@@ -109,10 +109,15 @@ export async function rebuildExperiment(db: SupabaseClient, id: string, version:
 
 type RebuildOk = Extract<NonNullable<Teardown["rebuild"]>, { status: "ok" }>;
 
+/** The claims check reports by block; a new section or button gets its own key so its anchor's edits aren't dropped with it. */
+function editKey(c: AppliedChange): string {
+  return c.op === "add_section" || c.op === "add_cta" ? `${c.block_id}+${c.op}:${(c.after ?? "").slice(0, 40)}` : c.block_id;
+}
+
 /** Version C carried into the live page (a preview, never tested). Never throws. */
 async function versionCPage(exp: Exp, snap: { html: string; blocks: Block[] }, icp: Icp, rc: RebuildOk): Promise<NonNullable<RebuildOk["page"]>> {
   try {
-    const { changes } = await generateVariant({
+    const { changes, coverage_gaps } = await generateVariant({
       blocks: snap.blocks,
       icp,
       intendedAction: exp.intended_action,
@@ -124,7 +129,7 @@ async function versionCPage(exp: Exp, snap: { html: string; blocks: Block[] }, i
       versionB: rc,
       label: "C",
     });
-    return { changes: withAddedIds(snap.html, changes), created_at: new Date().toISOString() };
+    return { changes: withAddedIds(snap.html, changes), created_at: new Date().toISOString(), coverage_gaps: coverage_gaps ?? [] };
   } catch (e) {
     return { error: (e instanceof Error ? e.message : String(e)).slice(0, 300), created_at: new Date().toISOString() };
   }
@@ -242,7 +247,7 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
     const [generated, cPage] = await Promise.all([generatedP, cPageP]);
     if (cPage) await saveCPage(db, id, cPage);
     const changes = withAddedIds(snap.html, generated.changes);
-    const { summary, rejected } = generated;
+    const { summary, rejected, coverage_gaps } = generated;
     const variantHtml = applyChanges(snap.html, changes);
     const hash = await contentHash({ baselineSha: snap.sha256, changes, decisionRule: exp.decision_rule });
     const { data: rev, error } = await db
@@ -254,7 +259,7 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
         changes,
         variant_html: variantHtml,
         content_hash: hash,
-        projection: { summary, rejected_edits: rejected },
+        projection: { summary, rejected_edits: rejected, coverage_gaps: coverage_gaps ?? [] },
       })
       .select("id")
       .single();
@@ -274,7 +279,7 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
     const checkClaims = (cs: AppliedChange[]) =>
       decideClaimsSupported(
         baselineText,
-        cs.filter((c) => c.op !== "move_before" && c.op !== "visual_note").map((c) => ({ block_id: c.block_id, before: c.before, after: liveText(c) }))
+        cs.filter((c) => c.op !== "move_before" && c.op !== "visual_note" && c.op !== "remove_section").map((c) => ({ block_id: editKey(c), before: c.before, after: liveText(c) }))
       );
     let d1 = await checkClaims(changes);
     // A full rework has many edits: when the claims check rejects some, drop
@@ -291,11 +296,10 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
       ...(rework ? [] : (d1.llm.unsupported ?? []).map((u) => u.block_id)),
     ]);
     let dropped: Array<{ block_id: string; op: string; after: string; reason: string }> = [];
-    if (d1.final === "no" && offending.size && (rework || changes.some((c) => !offending.has(c.block_id)))) {
-      dropped = changes
-        .filter((c) => offending.has(c.block_id))
-        .map((c) => ({ block_id: c.block_id, op: c.op, after: liveText(c), reason: "rejected by the claims check" }));
-      changes = withAddedIds(snap.html, changes.filter((c) => !offending.has(c.block_id)));
+    const hit = (c: AppliedChange) => offending.has(editKey(c));
+    if (d1.final === "no" && offending.size && (rework || changes.some((c) => !hit(c)))) {
+      dropped = changes.filter(hit).map((c) => ({ block_id: c.block_id, op: c.op, after: liveText(c), reason: "rejected by the claims check" }));
+      changes = withAddedIds(snap.html, changes.filter((c) => !hit(c)));
       const variant_html = applyChanges(snap.html, changes);
       const content_hash = await contentHash({ baselineSha: snap.sha256, changes, decisionRule: exp.decision_rule });
       const { error: dropErr } = await db.from("variant_revisions").update({ changes, variant_html, content_hash }).eq("id", rev.id);
