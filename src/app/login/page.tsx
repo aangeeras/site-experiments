@@ -76,14 +76,14 @@ export default function LoginPage() {
       <div className="relative w-full max-w-lg">
         <div className="mb-8 space-y-3">
           <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.14em] text-[#4250d5]">
-            <Gateway size={16} /> Angiras&apos;s submission for Sarvam
+            <Gateway size={16} /> Aangeeras&apos;s submission for Sarvam
           </div>
           <h1 className="font-display text-5xl leading-[1.05] sm:text-6xl">
             Website improvement <span className="text-[#4250d5]">agent</span>
           </h1>
-          <p className="max-w-sm text-[15px] text-muted-foreground">
-            Built for Sarvam&apos;s lead-qualification page: it tears the page down against buyer research, rewrites it, checks every claim, and tests the new
-            version against the current one.
+          <p className="max-w-md text-[15px] text-muted-foreground">
+            Built for Sarvam&apos;s lead-qualification page. The agent runs a messaging teardown against buyer research, rewrites the page, checks every claim, and
+            tests the new version against the current one.
           </p>
         </div>
 

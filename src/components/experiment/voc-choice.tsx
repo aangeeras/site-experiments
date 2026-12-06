@@ -9,7 +9,7 @@ import type { ResearchSummary } from "@/lib/workflow/research";
 
 // The first thing in the questions step: the voice-of-customer research the
 // agent reads before writing anything. The built-in research (a study by
-// Angiras, who built this tool) is the default; whoever runs the tool can
+// Aangeeras, who built this tool) is the default; whoever runs the tool can
 // use their own analysis for this run instead, or none.
 
 export type VocStatusProp =
@@ -100,7 +100,7 @@ export function VocChoiceField({
     <fieldset className="space-y-3">
       <legend className="mb-2 text-sm font-medium">Voice of customer</legend>
       <div className="grid gap-2 sm:grid-cols-3">
-        {option("connected", "Use the built-in research", connected ? "Voice-of-customer research by Angiras, who built this tool. Read in full before anything is written." : "Not available", !connected)}
+        {option("connected", "Use the built-in research", connected ? "Voice-of-customer research by Aangeeras, who built this tool. Read in full before anything is written." : "Not available", !connected)}
         {option("upload", "Use your own analysis", "Paste it or attach a file. Used for this run only.")}
         {option("none", "No voice of customer", "Write from the page alone.")}
       </div>
@@ -111,8 +111,8 @@ export function VocChoiceField({
           <MessageSquareQuote className="relative mt-0.5 h-4 w-4 shrink-0" />
           <div className="relative min-w-0 flex-1">
             <p>
-              <b>The built-in research</b>: a voice-of-customer study by Angiras, who built this tool (deep web research into Indian buyers of AI voice agents,{" "}
-              {summary.date}). What it covers:
+              <b>The built-in research</b> is a voice-of-customer study by Aangeeras, who built this tool. It&apos;s deep web research into Indian buyers of AI voice
+              agents ({summary.date}). It covers:
             </p>
             <ul className="mt-1 list-disc space-y-0.5 pl-5">
               <li>

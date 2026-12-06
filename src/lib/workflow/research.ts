@@ -3,7 +3,7 @@ import voc from "../../../prompts/voc/voc_india.json";
 import { SYSTEM_TAIL } from "./system-prompt";
 
 // The built-in research: the voice-of-customer study bundled with the tool
-// (prompts/voc/voc_india.json, by Angiras, who built the tool) and the
+// (prompts/voc/voc_india.json, by Aangeeras, who built the tool) and the
 // feature-positioning study inside the system prompt. Summarised for the
 // questions step, and shown in full on /research.
 

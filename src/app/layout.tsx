@@ -14,7 +14,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Website improvement agent",
   description:
-    "Built for Sarvam's lead-qualification page: tears the page down against buyer research, rewrites it, checks every claim, and tests the new version.",
+    "Built for Sarvam's lead-qualification page. The agent runs a messaging teardown against buyer research, rewrites the page, checks every claim, and tests the new version against the current one.",
 };
 
 export default function RootLayout({

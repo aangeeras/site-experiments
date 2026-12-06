@@ -7,6 +7,16 @@ Built in about 48 hours as an MVP, for one page: Sarvam's lead-qualification use
 - **Live app:** https://site-experiments.aangeen.workers.dev (sign in with the shared team password)
 - **Build notes** (architecture, method, Jev, real vs. simulated, assumptions): https://site-experiments.aangeen.workers.dev/note.html, also linked in the app's sidebar
 
+## Why the app has a password
+
+The code and research are public; the password protects what isn't:
+
+- **Cost.** Every run calls the AI models on my API keys and uses my Cloudflare plan. Without a password, anyone who finds the link, including bots, could start runs and run up the bill.
+- **Approvals.** Approving a version, and approving the winner, are the human checkpoints the assignment asks for. If anyone could click "Approve", they would stop meaning a person signed off.
+- **The sample run.** It stays as it was submitted, without visitors approving, rerunning or changing it.
+
+The public test link for visitors (`/x/<id>`) doesn't need a password, as an A/B test page shouldn't.
+
 ## What a run does
 
 1. **Input:** a page as a link, screenshot, HTML or text file.
