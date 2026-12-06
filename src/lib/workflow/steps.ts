@@ -11,7 +11,8 @@ import { generateVariant } from "./generate";
 import { applyChanges, type AppliedChange } from "./variant";
 import { functionalCheck } from "./functional";
 import { projectFromChecklist } from "./projection";
-import { runTeardown, rescoreChecks, type TeardownInput } from "./teardown/run";
+import { rebuildSafely, runTeardown, rescoreChecks, type TeardownInput } from "./teardown/run";
+import { buildSystemPrompt } from "./prompt";
 import { summarizeHtml } from "./teardown/pages";
 import { TeardownRequestSchema } from "./teardown/request";
 import { rollup } from "./teardown/rollup";
@@ -19,7 +20,7 @@ import type { Teardown } from "./teardown/schemas";
 import { makeDecisionRule, type DecisionRule } from "./stats";
 import { FindingsSchema } from "./schemas";
 import { loadReport } from "./report";
-import { prepareVoc, readVoc, vocSystemBlock } from "@/lib/voc";
+import { prepareVoc, readVoc } from "@/lib/voc";
 
 // The workflow as a set of short, idempotent steps. A driver (in-process on
 // Railway, Cloudflare Queue on Workers) calls advanceOnce(); each step does its
@@ -75,12 +76,28 @@ function teardownInput(exp: Exp, snap: { html: string; blocks: Block[]; source_n
     goal: exp.intended_action,
     request: TeardownRequestSchema.parse(exp.teardown_request ?? {}),
     landingForms: summarizeHtml(snap.html, url ?? "landing page", "landing", "landing page HTML"),
-    vocSystem: vocSystemBlock(readVoc(exp.teardown_request)),
+    system: buildSystemPrompt(readVoc(exp.teardown_request)),
   };
 }
 
+/**
+ * Re-runs phase 2 (the rebuilt page) for an experiment whose teardown is done,
+ * e.g. after a failed rebuild, or for a teardown made before the rebuild
+ * existed. Touches only assessment.rebuild.
+ */
+export async function rebuildExperiment(db: SupabaseClient, id: string): Promise<Teardown["rebuild"]> {
+  const { exp, snap, icp } = await load(db, id);
+  if (!icp || !exp.assessment) throw new Error("This experiment has no teardown yet");
+  const rebuild = await rebuildSafely(teardownInput(exp, snap, icp), exp.assessment);
+  const { data: fresh } = await db.from("experiments").select("assessment").eq("id", id).single();
+  const assessment = { ...((fresh?.assessment as Teardown | null) ?? exp.assessment), rebuild };
+  const { error } = await db.from("experiments").update({ assessment, updated_at: new Date().toISOString() }).eq("id", id);
+  if (error) throw new Error(error.message);
+  return rebuild;
+}
+
 const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>> = {
-  // The master-prompt teardown (Pass A, Pass B, scored checklist, synthesis).
+  // Phase 1, the teardown (Pass A, Pass B, scored checklist, synthesis), then phase 2, the rebuilt page.
   async assess(db, id) {
     const { exp, snap, icp } = await load(db, id);
     if (!icp) throw new Error("No ICP chosen");
@@ -96,7 +113,11 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
         .eq("id", id);
       if (error) throw new Error(`saving the voice-of-customer reading failed: ${error.message}`);
     }
-    const teardown = await runTeardown(teardownInput(exp, snap, icp));
+    const input = teardownInput(exp, snap, icp);
+    const teardown = await runTeardown(input);
+    // Phase 2. rebuildSafely never throws: a failed rebuild is saved as
+    // failed (and can be retried from the results) while the A/B test goes on.
+    teardown.rebuild = await rebuildSafely(input, teardown);
     const cta = snap.blocks.find((b) => b.id === exp.primary_cta_id);
     const decision_rule = makeDecisionRule({
       metric: `Conversion rate: visitors who ${exp.intended_action.toLowerCase()} ÷ visitors exposed to the page`,
@@ -148,7 +169,7 @@ const STEPS: Record<StepName, (db: SupabaseClient, id: string) => Promise<void>>
       fix: exp.assessment.chosen_fix,
       feedback,
       previous,
-      vocSystem: vocSystemBlock(readVoc(exp.teardown_request)),
+      system: buildSystemPrompt(readVoc(exp.teardown_request)),
     });
     const variantHtml = applyChanges(snap.html, changes);
     const hash = await contentHash({ baselineSha: snap.sha256, changes, decisionRule: exp.decision_rule });

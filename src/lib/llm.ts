@@ -47,13 +47,14 @@ function client(p: Provider): OpenAI {
   return clients[p]!;
 }
 
-export function routes(vision: boolean): Route[] {
+export function routes(vision: boolean, effort?: "low" | "medium" | "high"): Route[] {
+  const reasoning = effort ?? env.groqReasoningEffort;
   const groq: Route | null = env.groqKey
     ? {
         provider: "groq",
         model: vision ? env.groqVisionModel : env.groqModel,
         // gpt-oss models reason before answering; "low" keeps calls fast.
-        extra: !vision && env.groqModel.startsWith("openai/gpt-oss") ? { reasoning_effort: env.groqReasoningEffort } : {},
+        extra: !vision && env.groqModel.startsWith("openai/gpt-oss") ? { reasoning_effort: reasoning } : {},
       }
     : null;
   const orModel = vision ? env.openrouterVisionModel : env.openrouterModel;
@@ -62,7 +63,7 @@ export function routes(vision: boolean): Route[] {
   if (!vision && orModel.startsWith("openai/gpt-oss")) {
     // Same "low" reasoning as on Groq, and the fastest providers first. With
     // allow_fallbacks, OpenRouter uses other providers if these are down.
-    extra.reasoning = { effort: env.groqReasoningEffort };
+    extra.reasoning = { effort: reasoning };
     if (env.openrouterProviders.length) extra.provider = { order: env.openrouterProviders, allow_fallbacks: true };
   }
   const openrouter: Route | null = env.openrouterKey ? { provider: "openrouter", model: orModel, extra } : null;
@@ -197,8 +198,10 @@ export async function jsonCall<S extends z.ZodTypeAny>(opts: {
   images?: string[]; // data: or https: URLs (needs a vision-capable model)
   temperature?: number;
   maxTokens?: number;
+  /** gpt-oss reasoning for this call only; defaults to REASONING_EFFORT ("low"). */
+  reasoningEffort?: "low" | "medium" | "high";
 }): Promise<{ data: z.infer<S>; usage: LlmUsage }> {
-  const plan = routes(!!opts.images?.length);
+  const plan = routes(!!opts.images?.length, opts.reasoningEffort);
   const content: Part[] = [{ type: "text", text: opts.user }];
   for (const url of opts.images ?? []) content.push({ type: "image_url", image_url: { url } });
   const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [

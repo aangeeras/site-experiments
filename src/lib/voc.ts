@@ -213,35 +213,58 @@ function fullText(rec: VocRecord): string | null {
   return null;
 }
 
-/** The block appended to every writing prompt's system prompt. Empty when VoC is skipped or not read yet. */
-export function vocSystemBlock(rec: VocRecord | null | undefined): string {
-  if (!rec || rec.choice === "none" || !rec.read_at) return "";
-  const full = fullText(rec);
-  const d = rec.digest;
-  const summary = d
-    ? [
-        d.overview && `Overview: ${d.overview}`,
-        d.segments.length ? `Segments:\n${d.segments.map((s) => `- ${s.name}: ${s.what_matters}`).join("\n")}` : "",
-        insights("Motivations", d.motivations),
-        insights("Pains", d.pains),
-        insights("What they value / dealbreakers", d.values),
-        insights("Objections and anxieties", d.objections),
-        insights("Purchase triggers", d.triggers),
-        d.customer_language.length ? `Customer language (their own words):\n${d.customer_language.map((p) => `- "${p}"`).join("\n")}` : "",
-        d.avoid.length ? `Avoid:\n${d.avoid.map((p) => `- ${p}`).join("\n")}` : "",
-        d.relevant_to_audience && `Most relevant to this audience: ${d.relevant_to_audience}`,
-        d.caveats && `Caveats: ${d.caveats}`,
-      ]
-        .filter(Boolean)
-        .join("\n\n")
-    : "";
-  if (!full && !summary) return "";
-  return `
+function digestText(d: VocDigest): string {
+  return [
+    d.overview && `Overview: ${d.overview}`,
+    d.segments.length ? `Segments:\n${d.segments.map((s) => `- ${s.name}: ${s.what_matters}`).join("\n")}` : "",
+    insights("Motivations", d.motivations),
+    insights("Pains", d.pains),
+    insights("What they value / dealbreakers", d.values),
+    insights("Objections and anxieties", d.objections),
+    insights("Purchase triggers", d.triggers),
+    d.customer_language.length ? `Customer language (their own words):\n${d.customer_language.map((p) => `- "${p}"`).join("\n")}` : "",
+    d.avoid.length ? `Avoid:\n${d.avoid.map((p) => `- ${p}`).join("\n")}` : "",
+    d.relevant_to_audience && `Most relevant to this audience: ${d.relevant_to_audience}`,
+    d.caveats && `Caveats: ${d.caveats}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
 
-# VOICE OF CUSTOMER — read this before anything else
-Before you judge or write anything, read the team's voice-of-customer analysis below in full (${rec.label}${rec.truncated ? "; very long, so only the first part was read" : ""}${full ? "" : "; too long to include verbatim, so its insights are summarised"}). It is the team's research on what real buyers want, fear and say, and it is your <messaging_data>.
-- Ground every judgement and every line of copy in it: its findings, needs, page-fit verdicts and the customers' own words. Where it conflicts with your own assumptions about the buyer, it wins.
-- It describes the BUYERS, not the product. Never turn a customer's wish or quote into a new product claim, number, guarantee or capability.
-- When a finding or edit is driven by it, cite the insight or quote row ID (e.g. IN-LEN-15).
-${full ? `\n<voice_of_customer format="${rec.json ? "structured" : "text"}">\n${full}\n</voice_of_customer>` : `\n<voice_of_customer_summary>\n${summary}\n</voice_of_customer_summary>`}`;
+const attr = (s: string) => s.replace(/"/g, "'");
+
+/**
+ * The run's <voice_of_customer> section of the system prompt (position 2).
+ * The built-in analysis gives the same text on every run, so the prompt stays
+ * identical and cacheable; only runs that swap or skip it differ. Its rules
+ * (buyers are not the product, cite row IDs) live in <grounding>.
+ */
+export function vocSection(rec: VocRecord | null | undefined): string {
+  const builtIn = !rec || rec.choice === "connected";
+  if (rec?.choice === "none" || (builtIn && !vocConnected())) {
+    return `<voice_of_customer>
+Not supplied for this run: the user chose to work without voice-of-customer research. Build the buyer's messaging data as a labelled hypothesis (see <research_process>), and say so in the Assumptions.
+</voice_of_customer>`;
+  }
+  if (builtIn) {
+    return `<voice_of_customer source="${attr(VOC_LABEL)}">
+The team's voice-of-customer research: what real buyers want, fear and say. Need codes (N01…) and quote row IDs (for example IN-LEN-15) point into it; the verbatim quotes table is at its end.
+
+${VOC_PROMPT}
+</voice_of_customer>`;
+  }
+  const full = fullText(rec!);
+  const label = attr(rec!.label);
+  if (full) {
+    return `<voice_of_customer source="${label}">
+Voice-of-customer research the user supplied for this run, instead of the team's standing analysis: what real buyers want, fear and say.
+
+${full}
+</voice_of_customer>`;
+  }
+  return `<voice_of_customer source="${label}" form="summary">
+Voice-of-customer research the user supplied for this run, instead of the team's standing analysis. It was too long to include verbatim, so it was read in full and summarised below.
+
+${rec!.digest ? digestText(rec!.digest) : "(not read yet)"}
+</voice_of_customer>`;
 }

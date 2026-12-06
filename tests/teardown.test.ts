@@ -4,7 +4,7 @@ import { mergeChecks, rollup } from "@/lib/workflow/teardown/rollup";
 import { PassCSchema, SynthesisSchema, type Teardown } from "@/lib/workflow/teardown/schemas";
 import { teardownMarkdown } from "@/lib/workflow/teardown/markdown";
 import { defaultRequestFor, PROMPT_DEFAULT_REQUEST, TeardownRequestSchema } from "@/lib/workflow/teardown/request";
-import { MASTER_PROMPT } from "@/lib/workflow/teardown/master-prompt";
+import { SYSTEM_HEAD, SYSTEM_TAIL } from "@/lib/workflow/system-prompt";
 
 describe("master prompt checklist", () => {
   it("has every check from the prompt, pillar-tagged, in order", () => {
@@ -16,8 +16,8 @@ describe("master prompt checklist", () => {
     expect(new Set(CHECKLIST.map((c) => c.pillar))).toEqual(new Set(["Motivation", "Value", "Anxiety", "CTA"]));
     expect(Object.keys(REQUIREMENTS)).toHaveLength(7);
   });
-  it("embeds the master prompt's framework", () => {
-    for (const s of ["<core_principle>", "<scoring_rules>", "Pass A", "Pass B", "Pass C", "<quality_bar>"]) expect(MASTER_PROMPT).toContain(s);
+  it("embeds the teardown framework in the system prompt", () => {
+    for (const s of ["<core_principle>", "<scoring_rules>", "Pass A", "Pass B", "Pass C", "<quality_bar>"]) expect(SYSTEM_HEAD + SYSTEM_TAIL).toContain(s);
   });
 });
 
